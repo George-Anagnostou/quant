@@ -8,6 +8,9 @@ from lxml import html as lxml_html
 import polars as pl
 import yfinance as yf
 
+from quant.calendars import latest_completed_session
+from quant.crypto_assets import CRYPTO_CALENDAR, is_crypto_symbol, yahoo_symbol_for
+
 
 S_AND_P_500_CONSTITUENTS_URL = (
     "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
@@ -73,7 +76,13 @@ def get_market_history(
         return pl.DataFrame(schema=MARKET_DATA_SCHEMA)
 
     # Yahoo uses dashes for share classes while the index uses dots.
-    yahoo_to_index_symbol = {normalize_symbol(symbol): symbol for symbol in symbols}
+    yahoo_to_index_symbol = {}
+    for symbol in symbols:
+        ticker = yahoo_symbol_for(symbol) if is_crypto_symbol(symbol) else normalize_symbol(symbol)
+        if ticker is not None:
+            yahoo_to_index_symbol[ticker] = symbol
+    if not yahoo_to_index_symbol:
+        raise RuntimeError("No Yahoo price source for requested symbols")
     download_options = {
         "tickers": list(yahoo_to_index_symbol),
         "interval": "1d",
@@ -107,6 +116,7 @@ def get_market_history(
         if yahoo_symbol not in closes.columns:
             continue
 
+        cutoff = latest_completed_session(calendar=CRYPTO_CALENDAR) if is_crypto_symbol(index_symbol) else None
         prices = closes[yahoo_symbol].dropna()
         for trading_date, price in prices.items():
             session_date = (
@@ -114,7 +124,8 @@ def get_market_history(
                 if hasattr(trading_date, "date")
                 else trading_date
             )
-            if not _is_completed_daily_bar(session_date):
+            completed = session_date <= cutoff if cutoff else _is_completed_daily_bar(session_date)
+            if not completed:
                 continue
             values = {
                 name: columns.at[trading_date, yahoo_symbol]

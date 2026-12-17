@@ -7,6 +7,7 @@ from pathlib import Path
 
 import polars as pl
 
+from quant.crypto_assets import CRYPTO_CALENDAR, is_crypto_symbol
 from quant.database import (
     DEFAULT_DATABASE_PATH,
     database_connection,
@@ -61,18 +62,20 @@ class MarketDataRepository:
             connection.execute("BEGIN")
             metadata = connection.execute(
                 f"""SELECT s.symbol, s.currency, s.calendar,
-                    (SELECT MAX(session_date) FROM daily_bars b
-                     WHERE b.security_id=s.id AND b.provider=? AND b.session_date<=?
-                     AND b.close>0) AS latest_price_date
+                    COALESCE(
+                        (SELECT MAX(session_date) FROM daily_bars b
+                         WHERE b.security_id=s.id AND b.provider=? AND b.session_date<=? AND b.close>0),
+                        (SELECT MAX(session_date) FROM crypto_daily_bars b
+                         WHERE b.security_id=s.id AND b.provider=? AND b.session_date<=? AND b.close>0)
+                    ) AS latest_price_date
                     FROM securities s WHERE s.symbol IN ({placeholders})""",
-                [DEFAULT_PROVIDER, end.isoformat(), *symbols],
+                [DEFAULT_PROVIDER, end.isoformat(), DEFAULT_PROVIDER, end.isoformat(), *symbols],
             ).fetchall()
             rows = connection.execute(
-                f"""SELECT s.symbol, b.session_date FROM daily_bars b
-                    JOIN securities s ON s.id=b.security_id
-                    WHERE b.provider=? AND s.symbol IN ({placeholders})
+                f"""SELECT b.symbol, b.session_date FROM all_daily_bars b
+                    WHERE b.provider=? AND b.symbol IN ({placeholders})
                     AND b.session_date BETWEEN ? AND ? AND b.adjusted_close>0
-                    AND b.close>0 ORDER BY b.session_date,s.symbol""",
+                    AND b.close>0 ORDER BY b.session_date,b.symbol""",
                 [DEFAULT_PROVIDER, *symbols, start.isoformat(), end.isoformat()],
             ).fetchall()
         frame = pl.DataFrame(
@@ -149,25 +152,30 @@ class MarketDataRepository:
 
         with self._connect() as connection:
             security_ids = self._upsert_securities(connection, symbols)
-            rows = [(security_ids[bar[0]], *bar[1:]) for bar in bars]
-            connection.executemany(
-                """
-                INSERT INTO daily_bars(
-                    security_id, session_date, provider, open, high, low,
-                    close, adjusted_close, volume, retrieved_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(security_id, session_date, provider) DO UPDATE SET
-                    open = excluded.open,
-                    high = excluded.high,
-                    low = excluded.low,
-                    close = excluded.close,
-                    adjusted_close = excluded.adjusted_close,
-                    volume = excluded.volume,
-                    retrieved_at = excluded.retrieved_at
-                """,
-                rows,
-            )
-        return len(rows)
+            destinations = {symbol: "crypto_daily_bars" if is_crypto_symbol(symbol) else "daily_bars"
+                            for symbol in security_ids}
+            batches = {}
+            for symbol, *values in bars:
+                batches.setdefault(destinations[symbol], []).append((security_ids[symbol], *values))
+            for table, rows in batches.items():
+                connection.executemany(
+                    f"""
+                    INSERT INTO {table}(
+                        security_id, session_date, provider, open, high, low,
+                        close, adjusted_close, volume, retrieved_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(security_id, session_date, provider) DO UPDATE SET
+                        open = excluded.open,
+                        high = excluded.high,
+                        low = excluded.low,
+                        close = excluded.close,
+                        adjusted_close = excluded.adjusted_close,
+                        volume = excluded.volume,
+                        retrieved_at = excluded.retrieved_at
+                    """,
+                    rows,
+                )
+        return len(bars)
 
     def load(
         self,
@@ -200,7 +208,7 @@ class MarketDataRepository:
             if not symbols:
                 return _empty_market_data(selected)
             placeholders = ", ".join("?" for _ in symbols)
-            conditions.append(f"s.symbol IN ({placeholders})")
+            conditions.append(f"b.symbol IN ({placeholders})")
             parameters.extend(symbols)
         if start is not None:
             conditions.append("b.session_date >= ?")
@@ -214,7 +222,7 @@ class MarketDataRepository:
         if offset < 0:
             raise ValueError("Offset must be nonnegative")
         sql_columns = {
-            "Date": "b.session_date", "Symbol": "s.symbol", "Company": "s.company",
+            "Date": "b.session_date", "Symbol": "b.symbol", "Company": "b.company",
             "Open": "b.open", "High": "b.high", "Low": "b.low", "Close": "b.close",
             "Adjusted Close": "b.adjusted_close", "Last Price": "b.close", "Volume": "b.volume",
             "Provider": "b.provider", "Retrieved At": "b.retrieved_at",
@@ -226,8 +234,8 @@ class MarketDataRepository:
             parameters.extend([limit, offset])
         with self._connect() as connection:
             rows = connection.execute(
-                f"SELECT {projection} FROM daily_bars b JOIN securities s ON s.id=b.security_id "
-                f"WHERE {' AND '.join(conditions)} ORDER BY b.session_date {order},s.symbol"+pagination,
+                f"SELECT {projection} FROM all_daily_bars b "
+                f"WHERE {' AND '.join(conditions)} ORDER BY b.session_date {order},b.symbol"+pagination,
                 parameters).fetchall()
         if not rows:
             return _empty_market_data(selected)
@@ -260,12 +268,12 @@ class MarketDataRepository:
             if not symbols:
                 return _empty_coverage()
             placeholders = ", ".join("?" for _ in symbols)
-            conditions.append(f"s.symbol IN ({placeholders})")
+            conditions.append(f"b.symbol IN ({placeholders})")
             parameters.extend(symbols)
         with self._connect() as connection:
             records = connection.execute(
                 f"""
-                SELECT s.symbol, MIN(b.session_date) AS first_session,
+                SELECT b.symbol, MIN(b.session_date) AS first_session,
                        MAX(b.session_date) AS last_session,
                        COUNT(*) AS session_count,
                        SUM(CASE WHEN b.open IS NOT NULL
@@ -276,11 +284,10 @@ class MarketDataRepository:
                        SUM(CASE WHEN b.adjusted_close IS NOT NULL
                                 THEN 1 ELSE 0 END) AS adjusted_close_count,
                        MAX(b.retrieved_at) AS retrieved_at
-                FROM daily_bars AS b
-                JOIN securities AS s ON s.id = b.security_id
+                FROM all_daily_bars AS b
                 WHERE {' AND '.join(conditions)}
-                GROUP BY s.symbol
-                ORDER BY s.symbol
+                GROUP BY b.symbol
+                ORDER BY b.symbol
                 """,
                 parameters,
             ).fetchall()
@@ -426,6 +433,11 @@ class MarketDataRepository:
                 """,
                 (str(uuid.uuid4()), symbol, row["Company"]),
             ).fetchone()["id"]
+            if is_crypto_symbol(symbol):
+                connection.execute(
+                    "UPDATE securities SET currency='USD',calendar=?,instrument_type='crypto' WHERE id=?",
+                    (CRYPTO_CALENDAR, security_id),
+                )
             security_ids[row["Symbol"]] = security_id
         return security_ids
 

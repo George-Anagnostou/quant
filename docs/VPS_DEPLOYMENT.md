@@ -34,7 +34,11 @@ sudo journalctl -u quant --follow
 The service restarts after process failure. On startup, the worker recovers every
 durable ingestion run still marked `running`, then schedules one run for each new
 completed US equity session. Provider availability is conservatively treated as
-20:00 Eastern. Each completed daily cycle creates a verified local SQLite backup.
+20:00 Eastern. Each completed equity cycle creates a verified local SQLite backup.
+The same single writer schedules `BTC-USD`, `ETH-USD` and `SOL-USD` independently
+on the first worker tick after 00:00 UTC every day, including US holidays.
+The run ID is stable per UTC session, so restarts reuse the durable run. Crypto
+bars have a dedicated table inside the same database and are included in backups.
 
 ## Operations
 
@@ -49,7 +53,8 @@ uv run quant query gaps
 `/api/health` only confirms that the HTTP process responds. `quality.workers`
 contains the minute-level `ingestion_worker` heartbeat and the per-session
 `equity_daily` database quick-check result, tracked-symbol freshness count, and open
-issue count. Review it with `gaps` and ingestion-run status to determine whether data
+issue count. `crypto_daily` records the expected UTC session, run ID and stale
+pairs. Review these with `gaps` and ingestion-run status to determine whether data
 is current and whether provider failures or coverage gaps remain. Failed jobs are
 retained as durable, visible failures; a later execution may retry them without
 silently treating them as complete.
