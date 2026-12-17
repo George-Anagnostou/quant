@@ -17,6 +17,7 @@ def resolve_market_history(
     allow_missing: bool = False,
     fetch_missing: bool = True,
     accepted_minimum_sessions: int | None = None,
+    end: date | None = None,
 ) -> pl.DataFrame:
     symbols = list(
         dict.fromkeys(symbol.strip().upper() for symbol in symbols if symbol.strip())
@@ -24,6 +25,7 @@ def resolve_market_history(
     market_data = repository.load(
         symbols,
         start=start,
+        end=end,
         columns=required_columns,
     )
     valid_data = market_data.drop_nulls(required_columns)
@@ -61,6 +63,7 @@ def resolve_market_history(
         market_data = repository.load(
             symbols,
             start=start,
+            end=end,
             columns=required_columns,
         )
 

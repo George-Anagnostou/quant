@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+from datetime import date
 
 import polars as pl
 
@@ -59,6 +60,7 @@ def analyze_portfolio_risk(
     repository: MarketDataRepository | None = None,
     refresh: bool = False,
     fetch_missing: bool = True,
+    as_of: date | None = None,
 ) -> dict[str, pl.DataFrame | list[str]]:
     """Analyze fixed current shares over common stored EOD sessions."""
     if positions.is_empty():
@@ -79,6 +81,7 @@ def analyze_portfolio_risk(
         repository,
         refresh,
         fetch_missing,
+        as_of=as_of,
     )
     available = set(
         history.group_by("Symbol")

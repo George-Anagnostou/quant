@@ -35,6 +35,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         backup_database(args.database, args.destination)
         print(json.dumps({"backup": str(args.destination), "verified": True}))
         return
+    if args.command == "review":
+        import json
+        from quant.review import write_review_report
+        try:
+            outcome = write_review_report(database=args.database, as_of=args.date, output=args.output)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        print(json.dumps(outcome, indent=2 if args.pretty else None, sort_keys=True))
+        return
     if args.command == "serve":
         run_server(
             host=args.host,
@@ -83,6 +92,12 @@ def _build_parser() -> argparse.ArgumentParser:
     query.add_argument("arguments", nargs=argparse.REMAINDER)
     portfolio = commands.add_parser("portfolio", help="inspect, preview, and update portfolio lots through the API")
     portfolio.add_argument("arguments", nargs=argparse.REMAINDER)
+
+    review = commands.add_parser("review", help="write a markdown equity portfolio review using stored prices")
+    review.add_argument("--date", type=_date, help="valuation date (default: latest completed XNYS session)")
+    review.add_argument("--database", type=Path, default=DEFAULT_DATABASE_PATH)
+    review.add_argument("--output", type=Path, help="default: data/reports/review-<date>.md")
+    review.add_argument("--pretty", action="store_true", help="indent JSON summary")
 
     data = commands.add_parser("data", help="inspect the server data pipeline")
     data_commands = data.add_subparsers(dest="data_command")

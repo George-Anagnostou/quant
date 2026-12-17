@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import polars as pl
 
@@ -225,6 +225,7 @@ def load_eod_analysis_history(
     repository: MarketDataRepository | None,
     refresh: bool,
     fetch_missing: bool = True,
+    as_of: date | None = None,
 ) -> tuple[list[str], str, pl.DataFrame, pl.DataFrame]:
     asset_symbols = _normalize_symbols(symbols)
     benchmark_symbol = _normalize_benchmark(benchmark_symbol)
@@ -232,7 +233,7 @@ def load_eod_analysis_history(
     requested = list(dict.fromkeys([*asset_symbols, benchmark_symbol]))
     required_prices = PERIOD_TARGET_RETURNS[period] + 1
     repository = repository or MarketDataRepository()
-    current_date = datetime.now(EASTERN_TIME).date()
+    current_date = as_of or datetime.now(EASTERN_TIME).date()
     start = min(
         current_date - timedelta(days=PERIOD_CALENDAR_LOOKBACK_DAYS[period]),
         current_date.replace(year=current_date.year - 1, month=12, day=20),
@@ -244,6 +245,7 @@ def load_eod_analysis_history(
         minimum_sessions=required_prices,
         refresh=refresh,
         start=start,
+        end=as_of,
         allow_missing=True,
         fetch_missing=fetch_missing,
     )
@@ -293,7 +295,7 @@ def load_eod_analysis_history(
                 allow_missing=True,
             )
             history = repository.load(
-                requested, start=start, columns=EOD_HISTORY_COLUMNS
+                requested, start=start, end=as_of, columns=EOD_HISTORY_COLUMNS
             ).drop_nulls(EOD_HISTORY_COLUMNS)
 
     benchmark_dates = _latest_symbol_dates(
@@ -324,7 +326,7 @@ def load_eod_analysis_history(
                 allow_missing=True,
             )
             history = repository.load(
-                requested, start=start, columns=EOD_HISTORY_COLUMNS
+                requested, start=start, end=as_of, columns=EOD_HISTORY_COLUMNS
             ).drop_nulls(EOD_HISTORY_COLUMNS)
             benchmark_dates = _latest_symbol_dates(
                 history, benchmark_symbol, required_prices

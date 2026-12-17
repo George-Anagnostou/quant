@@ -53,11 +53,11 @@ class PortfolioService:
             raise ValueError('Start date must not follow end date')
         return self.repository.transactions(account, start, end, limit, offset)
 
-    def analysis(self, account=None, as_of=None):
+    def analysis(self, account=None, as_of=None, *, equities_only=False):
         from quant.calendars import latest_completed_session
         from quant.analysis import aggregate_portfolio_values, portfolio_value_summary, value_portfolio_lots
         day = as_of or latest_completed_session()
-        state, frame, quotes = self._analysis_inputs(account, day)
+        state, frame, quotes = self._analysis_inputs(account, day, equities_only=equities_only)
         valued = value_portfolio_lots(frame, quotes, day)
         summary = portfolio_value_summary(valued, state['accounts'])
         transactions = self.transactions(account, end=day, limit=10000)
@@ -65,6 +65,8 @@ class PortfolioService:
             raise ValueError('Analysis transaction limit reached; select a smaller account scope')
         realized = {}
         for transaction in transactions:
+            if equities_only and is_crypto_symbol(transaction['symbol'] or ''):
+                continue
             if transaction['realizedGain'] is not None:
                 realized[transaction['symbol']] = realized.get(transaction['symbol'],0) + float(transaction['realizedGain'])
         positions = aggregate_portfolio_values(valued,'symbol',summary['accountValue']).to_dicts()
@@ -77,6 +79,9 @@ class PortfolioService:
                                   for row in aggregate_portfolio_values(valued,dimension,summary['accountValue']).to_dicts()]
                        for dimension in ('account','assetClass','strategy','sector')}
         warnings = []
+        omitted = len(state['lots']) - frame.height
+        if omitted:
+            warnings.append(f'Omitted {omitted} crypto lot(s) from stock/ETF review.')
         if summary['unpricedLotCount']:
             warnings.append('Some lots lack a positive close on the requested date or verified USD currency. Full valuation and weights are withheld.')
         if summary['cash'] is None:
@@ -90,7 +95,7 @@ class PortfolioService:
                     'dayGain':'current quantity times session price change; not adjusted for intraday trades',
                     'recordedRealizedGain':'all recorded sales through date; not asserted complete'}}
 
-    def _analysis_inputs(self, account, day):
+    def _analysis_inputs(self, account, day, *, equities_only=False):
         import polars as pl
         from datetime import timedelta
         from quant.calendars import sessions
@@ -107,7 +112,10 @@ class PortfolioService:
             raise ValueError('Portfolio analysis supports USD accounts only')
         if any(a.get('asOf') and a['asOf']>day.isoformat() for a in state['accounts']):
             raise ValueError('Current holdings cannot be valued before their state date; use retained NAV for history')
-        frame = portfolio_lots_frame(state['lots'])
+        lots = state['lots']
+        if equities_only:
+            lots = [lot for lot in lots if not is_crypto_symbol(lot['symbol'])]
+        frame = portfolio_lots_frame(lots)
         symbols = frame['symbol'].unique().to_list()
         days = sessions(day-timedelta(days=14),day)
         previous = max((d for d in days if d<day), default=None)

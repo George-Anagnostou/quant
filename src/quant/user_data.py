@@ -146,6 +146,15 @@ class UserDataRepository:
                 accounts.append({'name': details['account'], 'currency': details['currency'], 'cash': None, 'asOf': None})
         return {'revision': revision[0] if revision else 0, 'accounts': accounts, 'lots': lots}
 
+    def portfolio_change(self, revision: int) -> dict | None:
+        """Read the one audited change corresponding to a particular analysis."""
+        if not revision:
+            return None
+        with self._connect() as db:
+            row = db.execute('SELECT data FROM portfolio_changes WHERE user_id=? AND revision=?',
+                             (self.user_id, revision)).fetchone()
+        return json.loads(row[0]) if row else None
+
     def portfolio_history(self, limit=100, offset=0) -> list[dict]:
         if not 1 <= limit <= 1000 or offset < 0:
             raise ValueError('Invalid page')
