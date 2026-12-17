@@ -3,6 +3,8 @@ from datetime import date
 
 from quant.analysis import aggregate_lots
 from quant.contracts import SnapshotInput
+from quant.crypto_assets import is_crypto_symbol
+from quant.sales import allocate_sale
 from quant.user_data import UserDataRepository
 from quant.workflows import ResearchWorkflow
 
@@ -119,7 +121,8 @@ class PortfolioService:
             for symbol in symbols:
                 verified = metadata.get(symbol,{}).get('currency')=='USD'
                 close=lookup.get((symbol,day)) if verified else None
-                prior=lookup.get((symbol,previous)) if verified else None
+                prior_day = day - timedelta(days=1) if is_crypto_symbol(symbol) else previous
+                prior=lookup.get((symbol,prior_day)) if verified else None
                 quote_rows.append({'symbol':symbol,'lastPrice':close if close and close>0 else None,
                                    'previousClose':prior if prior and prior>0 else None,
                                    'priceDate':day.isoformat() if close and close>0 else None})
@@ -159,14 +162,11 @@ class PortfolioService:
         if body.date > date.today() or account.get('asOf') and body.date.isoformat()<account['asOf']:
             raise ValueError('Sale simulation date must be between account state date and today')
         rows=[]
+        by_id = {lot['id']: lot for lot in lots}
         for sale in body.sales:
-            identifier=sale.lotId
-            if identifier is None:
-                matches=[lot['id'] for lot in lots if lot.get('sourceLotId')==sale.sourceLotId and lot['account']==sale.account]
-                if len(matches)!=1:
-                    raise ValueError('Source lot selector must match one active lot in the selected account')
-                identifier=matches[0]
-            rows.append({'lotId':identifier,'sellQuantity':float(sale.quantity),'unitPrice':float(sale.unitPrice),'fees':float(sale.fees)})
+            for identifier, quantity, fees in allocate_sale(by_id, sale):
+                rows.append({'lotId':identifier,'sellQuantity':float(quantity),
+                             'unitPrice':float(sale.unitPrice),'fees':float(fees)})
         sales=pl.DataFrame(rows)
         result=simulate_lot_sales(portfolio_lots_frame(lots),sales,body.date)
         return {'date':body.date.isoformat(),'revision':state['revision'],'currency':'USD','sales':result.to_dicts(),

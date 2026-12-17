@@ -11,10 +11,10 @@ All calculations use stored data. No analysis read calls a provider or enqueues 
 | --- | --- | --- |
 | Ticker valuation and returns | `quant portfolio analysis` / `quant query portfolio-analysis` | One ticker row across selected account lots; dated value, remaining basis, unrealized return, current-quantity daily price change, recorded realized gains |
 | Strategy and sector allocation | `analysis.allocations` | Account, asset class, strategy, sector; weights include known cash; mixed lot classifications remain separate allocations |
-| Transaction imports and realized gains | `transactions-preview`, `transactions-import`, `transactions` | Ordered, atomic, idempotent imports; purchases, explicit-lot sales, cash flows, dividends, fees, declared splits |
+| Transaction imports and realized gains | `transactions-preview`, `transactions-import`, `transactions` | Ordered, atomic, idempotent imports; purchases, explicit-lot or FIFO sales, cash flows, dividends, fees, declared splits |
 | Daily NAV snapshots | `nav-capture`, `nav`, `nav-list`, `nav-report` | Retained daily account values with immutable price evidence; broker observations stored separately |
 | Actual account risk | `performance NAV_ID` | Flow-adjusted TWR, conventional MWR, volatility, Sharpe, Sortino, drawdown, beta and alpha, gated by completeness and reconciliation |
-| Scenarios, contributions, tax-lot views | `scenario`, `performance`, `tax-lots`, `simulate-sale` | Ticker/sector/strategy shocks, dollar P&L attribution, holding days and gain/basis information, explicit-lot hypothetical sales |
+| Scenarios, contributions, tax-lot views | `scenario`, `performance`, `tax-lots`, `simulate-sale` | Ticker/sector/strategy shocks, dollar P&L attribution, holding days and gain/basis information, explicit-lot or FIFO hypothetical sales |
 
 Discover input schemas with `quant portfolio schemas`; OpenAPI documents the
 response fields, including typed `PortfolioAnalysisData`, `TransactionData`, and
@@ -98,6 +98,9 @@ uv run quant portfolio transactions --account 'Main brokerage' --start 2026-09-0
 
 A purchase's `totalCost` includes fees already. Sell by `lotId`, or by account plus
 `sourceLotId`; the latter can refer to a purchase earlier in the same import.
+Alternatively, use account plus symbol for FIFO. A multi-lot sale retains the
+broker `sourceId` on each slice; each slice has a distinct transaction `id`,
+quantity, fee allocation, proceeds and released basis.
 Every source transaction has a stable `sourceId`. Repeating the same request key
 and content is safe; overlapping source IDs in a differently identified import
 are rejected. Keep `source` stable for that data source. One failed event rolls
@@ -203,8 +206,8 @@ For example, `{"Technology":-0.15}` with `dimension:"sector"` shocks the selecte
 lots while leaving cash unchanged. Unknown targets are rejected; complete prices
 and known cash are required. Call `quant portfolio scenario --json-file scenario.json`.
 
-A sale simulation accepts an account, date, and a `sales` list of explicit `sell`
-actions. Call `quant portfolio simulate-sale --json-file sales.json`. The result
+A sale simulation accepts an account, date, and a `sales` list using the same
+explicit or FIFO selectors as execution. Call `quant portfolio simulate-sale --json-file sales.json`. The result
 shows proceeds, released basis, realized gains, and holding days. It does not
 modify holdings or require a known cash balance. Each lot appears at most once.
 
