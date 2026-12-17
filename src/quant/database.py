@@ -11,7 +11,7 @@ from pathlib import Path
 DEFAULT_DATABASE_PATH = Path("data/quant.db")
 LOCAL_ADMIN_USER_ID = "local-admin"
 MAX_WATCHLIST_SYMBOLS = 20
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _INITIALIZATION_LOCK = threading.Lock()
 
 
@@ -22,7 +22,7 @@ def initialize_database(path: Path = DEFAULT_DATABASE_PATH) -> None:
             version = _schema_version(connection)
             if version == SCHEMA_VERSION:
                 return
-            if version not in {0, 1, 2, 3}:
+            if not 0 <= version < SCHEMA_VERSION:
                 raise RuntimeError(
                     f"Database schema {version} is not supported by this version of Quant"
                 )
@@ -31,14 +31,14 @@ def initialize_database(path: Path = DEFAULT_DATABASE_PATH) -> None:
                     f"Existing unversioned database at {path} is not supported; preserve it and use an explicit migration"
                 )
 
-            if version in {1, 2, 3}:
+            if version:
                 backup_database(path, path.with_name(f"{path.name}.v{version}-{uuid.uuid4().hex}.backup"))
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("BEGIN IMMEDIATE")
             version = _schema_version(connection)
             if version == SCHEMA_VERSION:
                 return
-            if version not in {0, 1, 2, 3} or (version == 0 and _application_tables(connection)):
+            if not 0 <= version < SCHEMA_VERSION or (version == 0 and _application_tables(connection)):
                 raise RuntimeError(
                     f"Database at {path} changed during initialization; preserve it and inspect its schema"
                 )
@@ -50,6 +50,8 @@ def initialize_database(path: Path = DEFAULT_DATABASE_PATH) -> None:
                 _migrate_v3(connection)
             if version < 4:
                 _migrate_v4(connection)
+            if version < 5:
+                _migrate_v5(connection)
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -67,6 +69,25 @@ def _migrate_v4(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE TABLE worker_status (name TEXT PRIMARY KEY, checked_at TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL)"
     )
+
+
+def _migrate_v5(connection: sqlite3.Connection) -> None:
+    connection.execute(_bar_table_sql("crypto_daily_bars"))
+    connection.execute("CREATE INDEX crypto_bars_provider_date_idx ON crypto_daily_bars(provider, session_date)")
+    # Move existing pair observations atomically. Never reinterpret bare ETF
+    # tickers. Freeze this list so later registry changes don't alter migration.
+    pairs = "symbol IN ('BTC-USD','ETH-USD','SOL-USD','PSOL-USD')"
+    selected = f"security_id IN (SELECT id FROM securities WHERE {pairs})"
+    connection.execute(f"INSERT INTO crypto_daily_bars SELECT * FROM daily_bars WHERE {selected}")
+    connection.execute(f"DELETE FROM daily_bars WHERE {selected}")
+    connection.execute(f"""UPDATE securities SET currency='USD', calendar='CRYPTO_UTC',
+                        instrument_type='crypto' WHERE {pairs}""")
+    # Join inside each arm so SQLite pushes symbol predicates into both primary
+    # key lookups instead of materializing the entire price history on each read.
+    connection.execute("""CREATE VIEW all_daily_bars AS
+        SELECT b.*, s.symbol, s.company FROM daily_bars b JOIN securities s ON s.id=b.security_id
+        UNION ALL
+        SELECT b.*, s.symbol, s.company FROM crypto_daily_bars b JOIN securities s ON s.id=b.security_id""")
 
 
 def backup_database(source: Path, destination: Path) -> Path:
@@ -223,26 +244,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             company TEXT
         )
         """,
-        """
-        CREATE TABLE daily_bars (
-            security_id TEXT NOT NULL REFERENCES securities(id) ON DELETE CASCADE,
-            session_date TEXT NOT NULL,
-            provider TEXT NOT NULL,
-            open REAL CHECK (open IS NULL OR open > 0),
-            high REAL CHECK (high IS NULL OR high > 0),
-            low REAL CHECK (low IS NULL OR low > 0),
-            close REAL NOT NULL CHECK (close > 0),
-            adjusted_close REAL CHECK (adjusted_close IS NULL OR adjusted_close > 0),
-            volume INTEGER CHECK (volume IS NULL OR volume >= 0),
-            retrieved_at TEXT NOT NULL,
-            CHECK (high IS NULL OR low IS NULL OR high >= low),
-            CHECK (high IS NULL OR open IS NULL OR high >= open),
-            CHECK (high IS NULL OR high >= close),
-            CHECK (low IS NULL OR open IS NULL OR low <= open),
-            CHECK (low IS NULL OR low <= close),
-            PRIMARY KEY(security_id, session_date, provider)
-        ) WITHOUT ROWID
-        """,
+        _bar_table_sql("daily_bars"),
         """
         CREATE INDEX daily_bars_provider_date_idx
         ON daily_bars(provider, session_date)
@@ -275,6 +277,29 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         """,
         (LOCAL_ADMIN_USER_ID,),
     )
+
+
+def _bar_table_sql(table: str) -> str:
+    return f"""
+        CREATE TABLE {table} (
+            security_id TEXT NOT NULL REFERENCES securities(id) ON DELETE CASCADE,
+            session_date TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            open REAL CHECK (open IS NULL OR open > 0),
+            high REAL CHECK (high IS NULL OR high > 0),
+            low REAL CHECK (low IS NULL OR low > 0),
+            close REAL NOT NULL CHECK (close > 0),
+            adjusted_close REAL CHECK (adjusted_close IS NULL OR adjusted_close > 0),
+            volume INTEGER CHECK (volume IS NULL OR volume >= 0),
+            retrieved_at TEXT NOT NULL,
+            CHECK (high IS NULL OR low IS NULL OR high >= low),
+            CHECK (high IS NULL OR open IS NULL OR high >= open),
+            CHECK (high IS NULL OR high >= close),
+            CHECK (low IS NULL OR open IS NULL OR low <= open),
+            CHECK (low IS NULL OR low <= close),
+            PRIMARY KEY(security_id, session_date, provider)
+        ) WITHOUT ROWID
+        """
 
 
 def _schema_version(connection: sqlite3.Connection) -> int:

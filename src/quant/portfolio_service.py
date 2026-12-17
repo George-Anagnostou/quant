@@ -3,6 +3,8 @@ from datetime import date
 
 from quant.analysis import aggregate_lots
 from quant.contracts import SnapshotInput
+from quant.crypto_assets import is_crypto_symbol
+from quant.sales import allocate_sale
 from quant.user_data import UserDataRepository
 from quant.workflows import ResearchWorkflow
 
@@ -51,11 +53,11 @@ class PortfolioService:
             raise ValueError('Start date must not follow end date')
         return self.repository.transactions(account, start, end, limit, offset)
 
-    def analysis(self, account=None, as_of=None):
+    def analysis(self, account=None, as_of=None, *, equities_only=False):
         from quant.calendars import latest_completed_session
         from quant.analysis import aggregate_portfolio_values, portfolio_value_summary, value_portfolio_lots
         day = as_of or latest_completed_session()
-        state, frame, quotes = self._analysis_inputs(account, day)
+        state, frame, quotes = self._analysis_inputs(account, day, equities_only=equities_only)
         valued = value_portfolio_lots(frame, quotes, day)
         summary = portfolio_value_summary(valued, state['accounts'])
         transactions = self.transactions(account, end=day, limit=10000)
@@ -63,6 +65,8 @@ class PortfolioService:
             raise ValueError('Analysis transaction limit reached; select a smaller account scope')
         realized = {}
         for transaction in transactions:
+            if equities_only and is_crypto_symbol(transaction['symbol'] or ''):
+                continue
             if transaction['realizedGain'] is not None:
                 realized[transaction['symbol']] = realized.get(transaction['symbol'],0) + float(transaction['realizedGain'])
         positions = aggregate_portfolio_values(valued,'symbol',summary['accountValue']).to_dicts()
@@ -75,6 +79,9 @@ class PortfolioService:
                                   for row in aggregate_portfolio_values(valued,dimension,summary['accountValue']).to_dicts()]
                        for dimension in ('account','assetClass','strategy','sector')}
         warnings = []
+        omitted = len(state['lots']) - frame.height
+        if omitted:
+            warnings.append(f'Omitted {omitted} crypto lot(s) from stock/ETF review.')
         if summary['unpricedLotCount']:
             warnings.append('Some lots lack a positive close on the requested date or verified USD currency. Full valuation and weights are withheld.')
         if summary['cash'] is None:
@@ -88,7 +95,7 @@ class PortfolioService:
                     'dayGain':'current quantity times session price change; not adjusted for intraday trades',
                     'recordedRealizedGain':'all recorded sales through date; not asserted complete'}}
 
-    def _analysis_inputs(self, account, day):
+    def _analysis_inputs(self, account, day, *, equities_only=False):
         import polars as pl
         from datetime import timedelta
         from quant.calendars import sessions
@@ -105,7 +112,10 @@ class PortfolioService:
             raise ValueError('Portfolio analysis supports USD accounts only')
         if any(a.get('asOf') and a['asOf']>day.isoformat() for a in state['accounts']):
             raise ValueError('Current holdings cannot be valued before their state date; use retained NAV for history')
-        frame = portfolio_lots_frame(state['lots'])
+        lots = state['lots']
+        if equities_only:
+            lots = [lot for lot in lots if not is_crypto_symbol(lot['symbol'])]
+        frame = portfolio_lots_frame(lots)
         symbols = frame['symbol'].unique().to_list()
         days = sessions(day-timedelta(days=14),day)
         previous = max((d for d in days if d<day), default=None)
@@ -119,7 +129,8 @@ class PortfolioService:
             for symbol in symbols:
                 verified = metadata.get(symbol,{}).get('currency')=='USD'
                 close=lookup.get((symbol,day)) if verified else None
-                prior=lookup.get((symbol,previous)) if verified else None
+                prior_day = day - timedelta(days=1) if is_crypto_symbol(symbol) else previous
+                prior=lookup.get((symbol,prior_day)) if verified else None
                 quote_rows.append({'symbol':symbol,'lastPrice':close if close and close>0 else None,
                                    'previousClose':prior if prior and prior>0 else None,
                                    'priceDate':day.isoformat() if close and close>0 else None})
@@ -159,14 +170,11 @@ class PortfolioService:
         if body.date > date.today() or account.get('asOf') and body.date.isoformat()<account['asOf']:
             raise ValueError('Sale simulation date must be between account state date and today')
         rows=[]
+        by_id = {lot['id']: lot for lot in lots}
         for sale in body.sales:
-            identifier=sale.lotId
-            if identifier is None:
-                matches=[lot['id'] for lot in lots if lot.get('sourceLotId')==sale.sourceLotId and lot['account']==sale.account]
-                if len(matches)!=1:
-                    raise ValueError('Source lot selector must match one active lot in the selected account')
-                identifier=matches[0]
-            rows.append({'lotId':identifier,'sellQuantity':float(sale.quantity),'unitPrice':float(sale.unitPrice),'fees':float(sale.fees)})
+            for identifier, quantity, fees in allocate_sale(by_id, sale):
+                rows.append({'lotId':identifier,'sellQuantity':float(quantity),
+                             'unitPrice':float(sale.unitPrice),'fees':float(fees)})
         sales=pl.DataFrame(rows)
         result=simulate_lot_sales(portfolio_lots_frame(lots),sales,body.date)
         return {'date':body.date.isoformat(),'revision':state['revision'],'currency':'USD','sales':result.to_dicts(),

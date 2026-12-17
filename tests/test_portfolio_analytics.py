@@ -86,6 +86,49 @@ class PortfolioAnalyticsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'already imported'):
             self.repo.apply_portfolio(repeated)
 
+    def test_fifo_transaction_slices_reconcile_to_closing_nav(self):
+        opening = self.service.snapshot(CurrentSnapshotInput(
+            importKey='fifo-open', expectedRevision=1, account='Main', date=self.days[0]))
+        request = self.transaction_import().model_dump(mode='json')
+        request['transactions'][-1]['entry'] = {
+            'action':'sell', 'account':'Main', 'symbol':'AAPL',
+            'quantity':'11', 'unitPrice':'14', 'fees':'1.10'}
+        body = TransactionImport.model_validate(request)
+        result = self.repo.apply_portfolio(body)
+        self.assertEqual(self.repo.apply_portfolio(body), result)
+        sales = self.service.tax_lots('Main', self.days[-1])['realizedSales']
+        self.assertEqual([Decimal(row['quantity']) for row in sales], [10, 1])
+        self.assertEqual([Decimal(row['fees']) for row in sales], [Decimal('1'), Decimal('0.10')])
+        self.assertEqual([row['sourceId'] for row in sales], ['s1', 's1'])
+        self.assertEqual(len({row['id'] for row in sales}), 2)
+        closing = ResearchWorkflow(self.path).import_snapshot(SnapshotInput(
+            importKey='fifo-close', date=self.days[-1], account='Main', source='broker', cash=278.90,
+            positions=[{'symbol':'AAPL', 'quantity':1, 'averageCost':12}]))
+        nav = self.performance.capture_nav(NavInput(
+            importKey='fifo-nav', account='Main', openingSnapshotId=opening['id'],
+            closingSnapshotId=closing['id'], complete=True))['payload']['result']
+        self.assertTrue(nav['performanceAvailable'], nav)
+        self.assertAlmostEqual(nav['history'][-1]['value'], 293.90)
+
+    def test_explicit_sale_replays_pre_fifo_request_identity(self):
+        from quant.record_store import RecordRepository, canonical
+        old_sale = {'action':'sell', 'lotId':self.lot_id, 'account':None, 'sourceLotId':None,
+                    'quantity':'1', 'unitPrice':'14', 'fees':'0'}
+        for key, model, fields in (
+            ('legacy-direct', PortfolioWrite, {'effectiveDate':'2026-08-27', 'actions':[old_sale]}),
+            ('legacy-import', TransactionImport,
+             {'transactions':[{'date':'2026-08-27', 'sourceId':'sale-1', 'entry':old_sale}]}),
+        ):
+            legacy = {'importKey':key, 'expectedRevision':1, 'source':'old', 'reason':'retry', **fields}
+            body = model.model_validate(legacy)
+            prior = self.repo.preview_portfolio(body)
+            RecordRepository(self.path).put('portfolio_write', key, legacy,
+                after_insert=lambda db: db.execute('INSERT INTO portfolio_changes VALUES (?,?,?,?)',
+                    ('local-admin', key, 2, canonical(prior))))
+            self.assertTrue(self.repo.preview_portfolio(body)['alreadyApplied'])
+            self.assertEqual(self.repo.apply_portfolio(body), prior)
+        self.assertEqual(self.repo.portfolio_state()['revision'], 1)
+
     def test_import_conflict_failure_and_unsorted_events(self):
         body=self.transaction_import()
         bad=body.model_dump(mode='json');bad['transactions'][-1]['entry']['quantity']='999'

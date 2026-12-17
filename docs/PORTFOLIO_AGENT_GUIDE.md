@@ -111,15 +111,23 @@ combined in one batch.
 | `edit` | `lotId`, complete replacement `lot` | Correct a lot; omitted optional fields are cleared; cash unchanged |
 | `remove` | `lotId` | Remove an erroneous lot; retained audit, cash unchanged; not a sale |
 | `buy` | complete `lot`, optional `fees` | Acquire a new lot and debit its totalCost from known cash; acquired must equal effectiveDate |
-| `sell` | `lotId`, `quantity`, `unitPrice`, optional `fees` | Reduce/close the selected lot; credit quantity × unitPrice − fees |
+| `sell` | lot selector, `quantity`, `unitPrice`, optional `fees` | Reduce/close selected lots; credit quantity × unitPrice − fees |
 | `cash` | `account`, `amount` | Opening cash or balance correction; does not imply a deposit |
 | `deposit`, `withdrawal` | `account`, `amount` | External cash flow |
 | `dividend`, `fee` | `account`, `amount` | Internal cash income or expense |
 
 For a purchase, `totalCost` **already includes fees**; fees are descriptive and
-must not be added twice. To sell across lots, provide one `sell` action for each
-lot. Quant never selects lots automatically. Negative cash and selling more than
-a lot contains are rejected. Cash must be explicitly initialized before a trade.
+must not be added twice. A sale selects one lot by `lotId` or `account` plus
+`sourceLotId`. Use `account` plus `symbol` for FIFO across lots of that symbol:
+
+```json
+{"action":"sell","account":"Main brokerage","symbol":"ETH-USD","quantity":"1.5","unitPrice":"3200","fees":"1"}
+```
+
+FIFO orders by acquisition date (undated lots last), then lot ID. Each consumed
+lot has its own transaction row with its share of quantity, fees, released cost
+and realized gain. Fees sum to the original order fee. Negative cash and sales
+exceeding the selected holdings are rejected. Cash must be explicitly initialized before a trade.
 Edits cannot transfer lots between accounts/currencies. A correction after a trade
 must explicitly correct cash if necessary; it does not rewrite past events.
 
@@ -179,8 +187,22 @@ are covered in [the analytics extension](PORTFOLIO_ANALYTICS.md).
 Limits: 2,000 active lots, 100 accounts, 1,000 actions per batch, and 8 MiB per audit
 record. History pages are bounded; reduce `--limit` when a page is too large.
 
-Schema v4 upgrades v1 through v3 non-destructively with a verified backup. Legacy positions
+Schema v5 upgrades v1 through v4 non-destructively with a verified backup. Legacy positions
 keep their IDs and acquire explicit metadata when next written. Retired watchlist
 rows are preserved in `retired_watchlist` solely for recovery, with no API or
 runtime feature using them. Restart the server to apply the migration. Frozen
 research databases are not migrated as a side effect of reads.
+
+## Local equity review
+
+Run `uv run quant review --pretty` or specify `--date YYYY-MM-DD`, `--database PATH`
+and `--output PATH`. The default report is `data/reports/review-<date>.md`.
+The report uses current lots and stored prices through that date. Choose a date
+on or after every account's state date. It includes account cash, weights, a
+descriptive >365-day holding bucket, risk versus SPY and the change that produced
+the analyzed revision. Missing prices or unknown cash prevent a concentration
+ranking. The risk section shows its actual observation window.
+
+Crypto assets use pair identifiers (`BTC-USD`, `ETH-USD`, `SOL-USD`, `PSOL-USD`).
+The equity review omits their lots from totals, allocation, risk and lot changes;
+it retains recorded USD cash. Bare tickers such as `ETH` identify listed securities.

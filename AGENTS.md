@@ -33,7 +33,9 @@
 
 - `ingestion.py` owns the provider protocol, single-writer file lock, durable jobs,
   retry/recovery, correction reconciliation, and scheduling; `startup_sync.py` is
-  a compatibility wrapper. `calendars.py` owns the versioned, bounded US calendar.
+  a compatibility wrapper. `calendars.py` owns the bounded XNYS and CRYPTO_UTC
+  calendars. Crypto pairs in `crypto_assets.py` use a separate `crypto_daily_bars`
+  table in the same SQLite database. Bare ETF tickers must stay separate.
 - `record_store.py` owns immutable user-scoped records and write audits.
 - `workflows.py` owns snapshot reviews, frozen research contexts, and report evidence
   validation. `ledger.py` owns reconciled account history and performance conventions.
@@ -46,5 +48,5 @@
   availability/retrieval-time, and current/historical-universe distinctions.
 - Frozen databases in `data/artifacts/` are generated evidence copies. Do not commit
   them or modify them after publication. Replay requires the retained method source.
-- Schemas v1 through v3 upgrade automatically with a verified backup. Never delete personal
+- Schemas v1 through v4 upgrade automatically with a verified backup. Never delete personal
   data to apply a supported migration. Do not run provider-backed work in unit tests.

@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_serializer, model_validator
 
 from quant.contracts import StrictModel, Text, Symbol
 
@@ -71,18 +71,42 @@ class SellAction(StrictModel):
     lotId: Text | None = None
     sourceLotId: Text | None = None
     account: Text | None = None
+    symbol: Symbol | None = None
     quantity: Quantity
     unitPrice: Amount
     fees: Amount = Decimal(0)
 
+    @model_serializer(mode='wrap')
+    def serialize_sale(self, handler):
+        # Explicit-lot writes predate FIFO. Keep their immutable request digests.
+        data = handler(self)
+        if self.symbol is None:
+            data.pop('symbol', None)
+        return data
+
+    @field_validator('symbol', mode='before')
+    @classmethod
+    def normalize_sale_symbol(cls, value):
+        if value is None:
+            return value
+        from quant.market_data import normalize_symbol
+        return normalize_symbol(value) if isinstance(value, str) else value
+
     @model_validator(mode='after')
-    def explicit_lot(self):
+    def explicit_or_fifo_lot(self):
         if self.lotId:
-            if self.sourceLotId or self.account:
-                raise ValueError('Use lotId or account plus sourceLotId, not both')
-        elif not self.sourceLotId or not self.account:
-            raise ValueError('Sale requires lotId or account plus sourceLotId')
-        return self
+            if self.sourceLotId or self.account or self.symbol:
+                raise ValueError('Use lotId alone, account plus sourceLotId, or account plus symbol for FIFO')
+            return self
+        if self.sourceLotId:
+            if not self.account:
+                raise ValueError('Sale requires lotId, account plus sourceLotId, or account plus symbol for FIFO')
+            if self.symbol:
+                raise ValueError('sourceLotId selector cannot include symbol; use account plus symbol for FIFO')
+            return self
+        if self.account and self.symbol:
+            return self
+        raise ValueError('Sale requires lotId, account plus sourceLotId, or account plus symbol for FIFO')
 
 
 class SplitAction(StrictModel):

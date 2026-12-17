@@ -17,6 +17,7 @@ from quant.database import (
     initialize_database,
     is_database_initialized,
 )
+from quant.sales import allocate_sale
 
 DEFAULT_USER_DATA_PATH = DEFAULT_DATABASE_PATH
 MAX_SYMBOL_LENGTH = 32
@@ -145,6 +146,15 @@ class UserDataRepository:
                 accounts.append({'name': details['account'], 'currency': details['currency'], 'cash': None, 'asOf': None})
         return {'revision': revision[0] if revision else 0, 'accounts': accounts, 'lots': lots}
 
+    def portfolio_change(self, revision: int) -> dict | None:
+        """Read the one audited change corresponding to a particular analysis."""
+        if not revision:
+            return None
+        with self._connect() as db:
+            row = db.execute('SELECT data FROM portfolio_changes WHERE user_id=? AND revision=?',
+                             (self.user_id, revision)).fetchone()
+        return json.loads(row[0]) if row else None
+
     def portfolio_history(self, limit=100, offset=0) -> list[dict]:
         if not 1 <= limit <= 1000 or offset < 0:
             raise ValueError('Invalid page')
@@ -238,9 +248,9 @@ class UserDataRepository:
                     'sourceId': change.get('sourceId', f"{row['import_key']}:{row['entry_index']}"),
                     'source': row['source'], 'date': day, 'account': name, 'kind': kind,
                     'symbol': lot['symbol'] if lot else item.get('symbol'), 'lotId': change.get('lotId'),
-                    'quantity': item.get('quantity') if kind=='sell' else lot['quantity'] if lot else None,
+                    'quantity': change.get('quantity', item.get('quantity')) if kind=='sell' else lot['quantity'] if lot else None,
                     'amount': change['proceeds'] if kind=='sell' else lot['totalCost'] if lot else item.get('amount','0'),
-                    'fees': item.get('fees','0'), 'removedCost': change.get('removedCost'),
+                    'fees': change.get('fees', item.get('fees','0')), 'removedCost': change.get('removedCost'),
                     'realizedGain': change.get('realizedGain'), 'ratio':item.get('ratio')}
                 result.append(entry)
             result.sort(key=lambda item: (item['date'], item['revision']))
@@ -348,39 +358,37 @@ class UserDataRepository:
                     change_cash(account, -Decimal(lot['totalCost']))
                 lots[identifier] = {'id': identifier, **lot, 'asOf': effective, 'source': body.source}
                 change.update(lotId=identifier, after=copy.deepcopy(lots[identifier]))
-            elif kind in {'sell', 'remove'}:
+            elif kind == 'remove':
                 identifier = action.lotId
-                if kind == 'sell' and identifier is None:
-                    matches = [key for key,lot in lots.items() if lot['account']==action.account and lot.get('sourceLotId')==action.sourceLotId]
-                    if len(matches)!=1:
-                        raise ValueError('Source lot selector must match exactly one active lot in the account')
-                    identifier = matches[0]
                 if identifier not in lots:
                     raise ValueError('Unknown lot for this user')
                 lot = lots[identifier]
                 account = account_for(lot['account'])
-                change.update(lotId=identifier, before=copy.deepcopy(lot))
-                if kind == 'remove':
-                    del lots[identifier]
-                    change['after'] = None
-                else:
+                change.update(lotId=identifier, before=lots.pop(identifier), after=None)
+            elif kind == 'sell':
+                for slice_index, (identifier, sold, fees) in enumerate(allocate_sale(lots, action)):
+                    lot = lots[identifier]
+                    account = account_for(lot['account'])
                     quantity, cost = Decimal(lot['quantity']), Decimal(lot['totalCost'])
-                    if action.quantity > quantity:
-                        raise ValueError('Sale quantity exceeds selected lot')
-                    proceeds = action.quantity * action.unitPrice - action.fees
-                    if proceeds < 0:
-                        raise ValueError('Sale fees exceed proceeds')
-                    removed_cost = cost if action.quantity == quantity else (cost * action.quantity / quantity).quantize(Decimal('0.000000000001'))
+                    proceeds = sold * action.unitPrice - fees
+                    removed_cost = cost if sold == quantity else (cost * sold / quantity).quantize(Decimal('1e-12'))
                     change_cash(account, proceeds)
-                    change.update(proceeds=str(proceeds), removedCost=str(removed_cost), realizedGain=str(proceeds-removed_cost))
-                    if action.quantity == quantity:
+                    entry = {**change, 'lotId': identifier, 'before': copy.deepcopy(lot),
+                             'quantity': str(sold), 'fees': str(fees), 'proceeds': str(proceeds),
+                             'removedCost': str(removed_cost), 'realizedGain': str(proceeds - removed_cost)}
+                    if action.symbol:
+                        entry.update(fifo=True, fifoIndex=slice_index)
+                    if sold == quantity:
                         del lots[identifier]
-                        change['after'] = None
+                        entry['after'] = None
                     else:
-                        lot.update(quantity=str(quantity-action.quantity), totalCost=str(cost-removed_cost), asOf=effective)
+                        lot.update(quantity=str(quantity-sold), totalCost=str(cost-removed_cost), asOf=effective)
                         # A prior reported valuation describes the pre-sale lot.
                         lot.update(reportedPrice=None, reportedValue=None, priceDate=None)
-                        change['after'] = copy.deepcopy(lot)
+                        entry['after'] = copy.deepcopy(lot)
+                    account['asOf'] = effective
+                    changes.append(entry)
+                continue
             elif kind == 'split':
                 account = account_for(action.account)
                 affected = [lot for lot in lots.values() if lot['account']==action.account and lot['symbol']==action.symbol]

@@ -12,7 +12,7 @@ import polars as pl
 
 from quant.calendars import sessions, latest_completed_session
 from quant.contracts import SnapshotInput, RunInput, ReportInput, EvidenceInput, LedgerInput
-from quant.database import initialize_database, database_connection, backup_database, _create_schema
+from quant.database import SCHEMA_VERSION, initialize_database, database_connection, backup_database, _create_schema
 from quant.discovery import DiscoveryService, momentum_experiment
 from quant.fundamentals import FundamentalService, SECProvider
 from quant.ingestion import IngestionService, IngestionWorker
@@ -74,7 +74,7 @@ class EngineTests(unittest.TestCase):
         initialize_database(old)
         with database_connection(old,read_only=True) as db:
             self.assertEqual(db.execute("SELECT symbol FROM retired_watchlist").fetchone()[0],"AAPL")
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],4)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         copies=list(old.parent.glob("old.db.v1-*.backup"))
         self.assertEqual(len(copies),1)
         with closing(sqlite3.connect(copies[0])) as db:
@@ -83,13 +83,15 @@ class EngineTests(unittest.TestCase):
 
     def test_migration_from_v3_adds_worker_status(self):
         with database_connection(self.path) as db:
+            db.execute("DROP VIEW all_daily_bars")
+            db.execute("DROP TABLE crypto_daily_bars")
             db.execute("DROP TABLE worker_status")
             db.execute("PRAGMA user_version=3")
 
         initialize_database(self.path)
 
         with database_connection(self.path, read_only=True) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
             self.assertEqual(
                 db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name='worker_status'"

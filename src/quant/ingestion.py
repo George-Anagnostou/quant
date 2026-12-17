@@ -14,7 +14,8 @@ import uuid
 
 import polars as pl
 
-from quant.calendars import EASTERN, latest_completed_session, sessions
+from quant.calendars import EASTERN, SUPPORTED_CALENDARS, latest_completed_session, sessions
+from quant.crypto_assets import CRYPTO_ASSETS, CRYPTO_CALENDAR, is_crypto_symbol, priced_crypto_symbols
 from quant.database import database_connection, initialize_database
 from quant.market_store import MarketDataRepository
 from quant.record_store import utc_now
@@ -24,11 +25,17 @@ logger = logging.getLogger(__name__)
 MAX_INDIVIDUAL_FALLBACKS = 5
 MAX_PROVIDER_CALLS_PER_EXECUTION = 100
 EQUITY_WORKER_STATUS = "equity_daily"
+CRYPTO_WORKER_STATUS = "crypto_daily"
 INGESTION_WORKER_STATUS = "ingestion_worker"
 
 
 class ProviderCallBudgetExceeded(RuntimeError):
     pass
+
+
+def sync_calendars(symbols):
+    """A shared start must be valid for every requested calendar."""
+    return {CRYPTO_CALENDAR if is_crypto_symbol(s) else "XNYS" for s in symbols or ()} or {"XNYS"}
 
 
 class MarketProvider(Protocol):
@@ -73,15 +80,19 @@ class IngestionService:
         self.provider_budget_warning_logged = False
 
     def synchronize(self, *, horizon=None, batch_size=50, today=None,
-                    symbols=None, benchmarks=("SPY",), run_id=None):
+                    symbols=None, benchmarks=("SPY",), run_id=None, crypto_today=None):
         latest = today or latest_completed_session()
-        if horizon and horizon > latest or not 1 <= batch_size <= 100:
+        crypto_latest = crypto_today or today or latest_completed_session(calendar=CRYPTO_CALENDAR)
+        symbols = list(symbols) if symbols is not None else None
+        cutoffs = {"XNYS": latest, CRYPTO_CALENDAR: crypto_latest}
+        calendars = sync_calendars(symbols)
+        if (horizon and any(horizon > cutoffs[c] for c in calendars)) or not 1 <= batch_size <= 100:
             raise ValueError("Invalid synchronization horizon or batch size")
-        if not 2010 <= latest.year <= 2030 or (horizon and not 2010 <= horizon.year <= 2030):
+        if any(not 2010 <= cutoffs[c].year <= 2030 for c in calendars) or (horizon and not 2010 <= horizon.year <= 2030):
             raise ValueError("Synchronization calendar supports 2010-2030")
         with ingestion_lock(self.path):
             initialize_database(self.path)
-            self._recover_running(batch_size, latest)
+            self._recover_running(batch_size, latest, crypto_latest)
             universe_source = "explicit"
             if symbols is None:
                 try:
@@ -100,15 +111,14 @@ class IngestionService:
                 with database_connection(self.path, read_only=True) as db:
                     for row in db.execute("SELECT payload FROM records WHERE kind='snapshot'"):
                         personal.extend(p["symbol"] for p in json.loads(row[0])["positions"])
-                symbols = list(dict.fromkeys([*universe, *personal]))
+                # The independent UTC schedule owns the supported crypto pairs.
+                symbols = [s for s in [*universe, *personal] if not is_crypto_symbol(s)]
             else:
-                universe, personal = [], list(symbols)
+                universe, personal = [], [s.strip().upper() for s in symbols]
             symbols = list(dict.fromkeys(s.strip().upper() for s in symbols))
             self.known_us_symbols = set(universe) | {"SPY"}
             if not symbols or len(symbols) > 2000:
                 raise ValueError("Sync requires 1-2000 symbols")
-            starts = {s: horizon or date(max(2010, latest.year-(10 if s in personal else 5)), 1, 1)
-                      for s in symbols}
             run_id = run_id or str(uuid.uuid4())
             with database_connection(self.path, read_only=True) as db:
                 existing = db.execute("SELECT id FROM ingestion_runs WHERE id=?", (run_id,)).fetchone()
@@ -116,7 +126,9 @@ class IngestionService:
                     return self.run(run_id)
             jobs = []
             for symbol in symbols:
-                start, reasons = self.plan(symbol, starts[symbol], latest)
+                last_day = crypto_latest if is_crypto_symbol(symbol) else latest
+                start_day = horizon or date(max(2010, last_day.year-(10 if symbol in personal else 5)), 1, 1)
+                start, reasons = self.plan(symbol, start_day, last_day)
                 jobs.append((run_id, symbol, start.isoformat(), json.dumps(reasons)))
             # Publish the entire plan atomically. Interrupted planning leaves an
             # explicit request queued; recovery never sees a truncated job list.
@@ -124,24 +136,25 @@ class IngestionService:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("INSERT INTO ingestion_runs VALUES (?,?,NULL,'running',?)", (run_id, utc_now(), universe_source))
                 db.executemany("INSERT INTO ingestion_jobs(run_id,symbol,start_date,reasons,status) VALUES (?,?,?,?, 'pending')", jobs)
-            self._execute(run_id, batch_size, latest)
+            self._execute(run_id, batch_size, latest, crypto_latest)
             return self.run(run_id)
 
-    def recover(self, *, batch_size=50, today=None):
+    def recover(self, *, batch_size=50, today=None, crypto_today=None):
         latest = today or latest_completed_session()
+        crypto_latest = crypto_today or today or latest_completed_session(calendar=CRYPTO_CALENDAR)
         if not 1 <= batch_size <= 100:
             raise ValueError("Invalid batch size")
         with ingestion_lock(self.path):
             initialize_database(self.path)
-            self._recover_running(batch_size, latest)
+            self._recover_running(batch_size, latest, crypto_latest)
 
-    def _recover_running(self, batch_size, latest):
+    def _recover_running(self, batch_size, latest, crypto_latest):
         with database_connection(self.path, read_only=True) as db:
             running = db.execute(
                 "SELECT id FROM ingestion_runs WHERE status='running' ORDER BY started_at,id"
             ).fetchall()
         for run in running:
-            self._execute(run["id"], batch_size, latest)
+            self._execute(run["id"], batch_size, latest, crypto_latest)
 
     def plan(self, symbol, horizon, latest):
         history = self.market.load([symbol], provider=self.provider.name)
@@ -157,7 +170,7 @@ class IngestionService:
             reasons.append("missing_prefix")
         calendar = security["calendar"] if security else None
         missing = (sorted(set(sessions(max(horizon, first), min(last, latest), calendar)) - set(history["Date"]))
-                   if calendar == "XNYS" and max(horizon,first) <= min(last,latest) else [])
+                   if calendar in SUPPORTED_CALENDARS and max(horizon,first) <= min(last,latest) else [])
         if missing:
             starts.append(missing[0])
             reasons.append("internal_gap")
@@ -165,7 +178,7 @@ class IngestionService:
             reasons.append("recent_sessions")
         return min(starts), reasons
 
-    def _execute(self, run_id, batch_size, latest):
+    def _execute(self, run_id, batch_size, latest, crypto_latest=None):
         self.provider_calls_remaining = MAX_PROVIDER_CALLS_PER_EXECUTION
         self.provider_budget_warning_logged = False
         with database_connection(self.path, read_only=True) as db:
@@ -195,12 +208,13 @@ class IngestionService:
                         part = self._download(symbol, date.fromisoformat(job["start_date"]))
                     if part.is_empty():
                         raise ValueError("Provider returned no completed observations")
-                    rows = self._publish(symbol, part, latest)
+                    cutoff = crypto_latest if crypto_latest and is_crypto_symbol(symbol) else latest
+                    rows = self._publish(symbol, part, cutoff)
                     with database_connection(self.path) as db:
                         db.execute("UPDATE ingestion_jobs SET status='complete',saved_rows=?,error=NULL WHERE run_id=? AND symbol=?", (rows, run_id, symbol))
                         db.execute("INSERT INTO sync_coverage VALUES (?,?,?) ON CONFLICT(symbol) DO UPDATE SET requested_start=MIN(requested_start,excluded.requested_start),checked_at=excluded.checked_at",
                                    (symbol, job["start_date"], utc_now()))
-                    self._audit_gaps(symbol, latest)
+                    self._audit_gaps(symbol, cutoff)
                 except Exception as error:
                     logger.warning("Ingestion failed for %s: %s", symbol, type(error).__name__)
                     with database_connection(self.path) as db:
@@ -335,12 +349,12 @@ class IngestionService:
             calendar = db.execute("SELECT calendar FROM securities WHERE symbol=?", (symbol,)).fetchone()[0]
             checked = db.execute("SELECT requested_start FROM sync_coverage WHERE symbol=?",(symbol,)).fetchone()
         issues = []
-        if calendar == "XNYS":
+        if calendar in SUPPORTED_CALENDARS:
             requested = date.fromisoformat(checked[0]) if checked else None
-            expected = sessions(requested, min(requested+timedelta(days=14), latest)) if requested else []
+            expected = sessions(requested, min(requested+timedelta(days=14), latest), calendar) if requested else []
             if expected and expected[0] < first:
                 issues.append(("history_starts_late",first.isoformat(),"Provider history begins after requested horizon; pre-listing status has not been established"))
-            for day in sorted(set(sessions(first, latest)) - set(history["Date"])):
+            for day in sorted(set(sessions(first, latest, calendar)) - set(history["Date"])):
                 issues.append(("missing_session",day.isoformat(),"Missing within observed history; listing/delisting status not established"))
         else:
             issues.append(("unknown_calendar","","Security calendar/currency requires explicit metadata before completeness can be established"))
@@ -375,10 +389,19 @@ class IngestionWorker:
 
     def _loop(self):
         last_session = None
+        last_crypto_day = None
         while not self.stop_event.is_set():
             latest = None
             try:
                 initialize_database(self.path)
+                crypto_day = latest_completed_session(calendar=CRYPTO_CALENDAR)
+                if crypto_day != last_crypto_day:
+                    try:
+                        self._sync_crypto(crypto_day)
+                        last_crypto_day = crypto_day
+                    except Exception as error:
+                        logger.exception("Crypto synchronization failed")
+                        self._record_status(CRYPTO_WORKER_STATUS, "error", {"error": type(error).__name__})
                 with database_connection(self.path,read_only=True) as db:
                     pending = db.execute("""SELECT r.* FROM records r LEFT JOIN ingestion_runs i ON i.id=r.id
                         WHERE r.kind='sync_request' AND i.id IS NULL ORDER BY r.created_at LIMIT 20""").fetchall()
@@ -389,7 +412,7 @@ class IngestionWorker:
                         run_id=row["id"])
                 latest = latest_completed_session()
                 service = IngestionService(self.path)
-                service.recover(batch_size=self.options.get("batch_size",50), today=latest)
+                service.recover(batch_size=self.options.get("batch_size",50), today=latest, crypto_today=crypto_day)
                 if latest != last_session:
                     if not self._scheduled_run_exists(latest):
                         service.synchronize(**self.options)
@@ -416,6 +439,22 @@ class IngestionWorker:
                     logger.exception("Worker status recording failed")
             self.stop_event.wait(60)
 
+    def _sync_crypto(self, day):
+        # A stable, explicit run ID makes restarts idempotent and keeps this
+        # schedule from satisfying the equity worker's scheduled-run check.
+        run_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"quant:crypto_daily:{day}"))
+        symbols = priced_crypto_symbols()
+        service = IngestionService(self.path)
+        run = service.synchronize(symbols=symbols, run_id=run_id, crypto_today=day, **self.options)
+        coverage = service.market.coverage(symbols)
+        current = set(coverage.filter(pl.col("Last Session") == day)["Symbol"])
+        stale = sorted(set(symbols) - current)
+        self._record_status(
+            CRYPTO_WORKER_STATUS, "warning" if stale or run["status"] != "complete" else "ok",
+            {"expectedSession": day.isoformat(), "runId": run_id, "trackedSymbols": len(symbols),
+             "staleSymbols": len(stale), "missing": stale},
+        )
+
     def _scheduled_run_exists(self, latest):
         available_at = datetime.combine(latest, clock_time(20), EASTERN).astimezone(timezone.utc).isoformat()
         with database_connection(self.path, read_only=True) as db:
@@ -434,7 +473,8 @@ class IngestionWorker:
                 GROUP BY s.symbol"""
             ).fetchall()
             open_issues = db.execute(
-                "SELECT COUNT(*) FROM data_issues WHERE resolved_at IS NULL"
+                f"SELECT COUNT(*) FROM data_issues WHERE resolved_at IS NULL AND symbol NOT IN ({','.join('?' for _ in CRYPTO_ASSETS)})",
+                tuple(CRYPTO_ASSETS),
             ).fetchone()[0]
         expected = latest.isoformat()
         stale = sum(

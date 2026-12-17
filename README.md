@@ -69,6 +69,16 @@ uv run quant portfolio apply --json-file portfolio.json --pretty
 uv run quant portfolio history --pretty
 ```
 
+`quant review` reads the local database and writes a Markdown report for stocks,
+ETFs and USD cash. It defaults to the last completed XNYS session and
+`data/reports/review-<date>.md`. The optional date bounds both valuation and
+the one-month current-share risk backcast; it cannot reconstruct past holdings.
+
+```sh
+uv run quant review --pretty
+uv run quant review --date 2026-11-04 --output data/reports/november.md
+```
+
 See [portfolio analytics and transactions](docs/PORTFOLIO_ANALYTICS.md) for ticker
 valuation, transaction imports, daily NAV, actual account risk, and tax-lot scenarios.
 
@@ -99,7 +109,7 @@ configure `QUANT_SEC_USER_AGENT` with an identifying name and contact email.
 
 ## Data and financial conventions
 
-`data/quant.db` is authoritative. Schemas v1 through v3 upgrade non-destructively to v4 with a
+`data/quant.db` is authoritative. Schemas v1 through v4 upgrade non-destructively to v5 with a
 verified pre-migration backup. Unknown/unversioned database layouts are not
 silently converted. SQLite uses WAL, foreign keys, short transactions, and
 provider-separated bars. Online backups use SQLite's backup interface and verify
@@ -123,9 +133,14 @@ are treated as end-of-day. See the workflow for limitations, including split
 adjustments and conservative money-weighted-return availability.
 
 The built-in XNYS calendar covers 2010–2030 and uses conservative 20:00 Eastern
-provider availability. Currency and calendar are explicit security metadata;
-unknown metadata remains visible. The supported analytical scope is USD stocks
-and ETFs, not a general multi-currency or intraday accounting system.
+provider availability. `BTC-USD`, `ETH-USD` and `SOL-USD` sync separately after
+each UTC midnight, including weekends. Bare `BTC` and `ETH` remain equity/ETF
+tickers. `PSOL-USD` is reserved without a price source. The worker stores crypto
+observations in `crypto_daily_bars` alongside the equity `daily_bars` table in
+the same database. Both retain provider, session date and retrieval timestamp,
+and share backup, coverage and bar queries. `quant query quality` exposes the
+`crypto_daily` and `equity_daily` statuses separately. Joint research risk and
+reconciled account performance still require verified USD/XNYS securities.
 
 ## Tests
 

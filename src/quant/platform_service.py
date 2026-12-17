@@ -1,13 +1,13 @@
 """Application boundary for discovery, durable jobs and research workflows."""
-from datetime import date
 import json
 from pathlib import Path
 
-from quant.calendars import CALENDAR_VERSION, freshness, sessions
+from quant.calendars import CALENDAR_VERSION, SUPPORTED_CALENDARS, freshness, sessions
+from quant.crypto_assets import is_crypto_symbol, yahoo_symbol_for
 from quant.database import database_connection
 from quant.discovery import DiscoveryService
 from quant.fundamentals import FundamentalService
-from quant.ingestion import IngestionService
+from quant.ingestion import IngestionService, sync_calendars
 from quant.ledger import LedgerService
 from quant.record_store import RecordRepository
 from quant.workflows import METHOD_VERSION, ResearchWorkflow
@@ -24,7 +24,7 @@ class PlatformService:
 
     def capabilities(self):
         return {"methodologyVersion":METHOD_VERSION,"calendarVersion":CALENDAR_VERSION,
-            "providers":["yahoo","sec"],"baseCurrency":"USD","calendars":["XNYS"],
+            "providers":["yahoo","sec"],"baseCurrency":"USD","calendars":list(SUPPORTED_CALENDARS),
             "limits":{"portfolioPositions":200,"jointRiskPositions":50,"factorProxies":5,"recordBytes":8388608},
             "units":{"returns":"fraction","weights":"fraction","legacyCorePercentColumns":"explicit % suffix","costs":"basis points"},
             "features":["portfolio_lots","portfolio_cash","portfolio_mutations","portfolio_preview","portfolio_analysis","strategy_sector_allocation","transaction_imports","realized_gains","daily_nav","actual_account_risk","sale_simulations","holdings_scenarios","profit_contributions","snapshots","portfolio_readiness","frozen_research_runs","evidence","ledger_reconciliation","market_breadth","factor_proxies","hypothesis_tests","agent_evaluations"],
@@ -96,11 +96,15 @@ class PlatformService:
             "lastIngestion":dict(latest) if latest else None,"workers":workers}
 
     def request_sync(self,key,symbols,horizon):
+        if any(is_crypto_symbol(s) and yahoo_symbol_for(s) is None for s in symbols or ()):
+            raise ValueError("No Yahoo price source for requested crypto pair")
         if horizon is not None:
             from quant.calendars import latest_completed_session
-            if horizon > latest_completed_session():
-                raise ValueError("Horizon must not exceed latest completed session")
-            sessions(horizon,date.today())
+            for calendar in sync_calendars(symbols):
+                latest = latest_completed_session(calendar=calendar)
+                if horizon > latest:
+                    raise ValueError("Horizon must not exceed latest completed session")
+                sessions(horizon, latest, calendar)
         return self.records.put("sync_request",key,{"symbols":symbols,"horizon":horizon.isoformat() if horizon else None})
 
     def run(self,identifier):
@@ -138,7 +142,9 @@ class PlatformService:
             revision=run["datasetSha256"]
         else:
             with database_connection(path,read_only=True) as db:
-                revision=tuple(db.execute("SELECT COUNT(*),MAX(retrieved_at) FROM daily_bars").fetchone())
+                revision=[tuple(row) for row in db.execute(
+                    """SELECT COUNT(*), MAX(retrieved_at) FROM daily_bars
+                       UNION ALL SELECT COUNT(*), MAX(retrieved_at) FROM crypto_daily_bars""")]
         signature=hashlib.sha256(canonical([symbols,start.isoformat(),end.isoformat(),fields,revision]).encode()).hexdigest()
         offset=0
         if cursor:

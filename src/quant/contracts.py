@@ -179,9 +179,19 @@ class SecurityMetadataInput(StrictModel):
     importKey: Text
     symbol: Symbol
     currency: Annotated[str, Field(pattern="^[A-Z]{3}$")]
-    calendar: Literal["XNYS"] | None
-    instrumentType: Literal["equity", "etf", "index", "other"]
+    calendar: Literal["XNYS", "CRYPTO_UTC"] | None
+    instrumentType: Literal["equity", "etf", "index", "other", "crypto"]
     source: Text
+
+    @model_validator(mode="after")
+    def consistent_crypto_metadata(self):
+        from quant.crypto_assets import CRYPTO_CALENDAR, is_crypto_symbol
+        if is_crypto_symbol(self.symbol):
+            if (self.instrumentType, self.calendar, self.currency) != ("crypto", CRYPTO_CALENDAR, "USD"):
+                raise ValueError("Supported crypto pairs require crypto, CRYPTO_UTC and USD")
+        elif self.instrumentType == "crypto" or self.calendar == CRYPTO_CALENDAR:
+            raise ValueError("Use a supported crypto pair identifier such as BTC-USD")
+        return self
 
 
 class ValuationCase(StrictModel):
