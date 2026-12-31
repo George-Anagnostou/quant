@@ -32,7 +32,6 @@ from quant.portfolio_contracts import PortfolioWrite, SaleSimulation, SellAction
 from quant.portfolio_service import PortfolioService
 from quant.review import build_review_report
 from quant.user_data import UserDataRepository
-from tests.test_market_data import FakeColumns, FakeHistory
 from tests.test_research_engine import FakeProvider, bars
 
 
@@ -73,27 +72,25 @@ class CryptoAssetIdTests(unittest.TestCase):
         self.assertTrue(is_crypto_symbol("SOL-USD"))
         self.assertIn("crypto-utc", CALENDAR_VERSION)
 
-    @patch("quant.market_data.yf.download")
-    def test_yahoo_keeps_etf_and_coin_separate_and_skips_reserved_pair(self, download):
-        history = FakeHistory()
-        for field in history.columns:
-            history.columns[field] = FakeColumns({"BTC": 30, "BTC-USD": 60000}, date(2026, 1, 5))
-        download.return_value = history
-        frame = get_market_history(["BTC", "BTC-USD", "PSOL-USD"])
-        self.assertEqual(download.call_args.kwargs["tickers"], ["BTC", "BTC-USD"])
+    @patch("quant.market_data._crypto_rows")
+    @patch("quant.market_data.alpaca.history")
+    def test_separate_etf_and_coin_sources(self, equities, crypto):
+        from quant.market_data import MARKET_DATA_SCHEMA
+        day = date(2026, 1, 5)
+        equities.return_value = pl.DataFrame([(day, "BTC", 30, 30, 30, 30, 30, 30, 1)], schema=MARKET_DATA_SCHEMA, orient="row")
+        crypto.return_value = [(day, "BTC-USD", 60000, 60000, 60000, 60000, 60000, 60000, 2)]
+        frame = get_market_history(["BTC", "BTC-USD", "PSOL-USD"], day)
+        equities.assert_called_once_with(["BTC"], day)
+        self.assertEqual(crypto.call_args.args[0], "BTC-USD")
         self.assertEqual(frame.select("Symbol", "Close").rows(), [("BTC", 30), ("BTC-USD", 60000)])
 
-    @patch("quant.market_data.yf.download")
-    def test_utc_midnight_does_not_wait_for_winter_equity_settlement(self, download):
-        history = FakeHistory()
-        for field in history.columns:
-            history.columns[field] = FakeColumns({"ETH": 30, "ETH-USD": 3000}, date(2026, 1, 5))
-        download.return_value = history
-        now = datetime(2026, 1, 6, 0, 1, tzinfo=UTC)
-        with patch("quant.market_data.datetime") as eastern_clock, patch("quant.calendars.datetime") as utc_clock:
-            eastern_clock.now.return_value = now.astimezone(ZoneInfo("America/New_York"))
-            utc_clock.now.return_value = now
-            frame = get_market_history(["ETH", "ETH-USD"])
+    @patch("quant.market_data._crypto_rows")
+    def test_utc_midnight_does_not_wait_for_winter_equity_settlement(self, crypto):
+        day = date(2026, 1, 5)
+        crypto.return_value = [(day, "ETH-USD", 30, 30, 30, 30, 30, 30, 1)]
+        with patch("quant.calendars.datetime") as clock:
+            clock.now.return_value = datetime(2026, 1, 6, 0, 1, tzinfo=UTC)
+            frame = get_market_history(["ETH-USD"], day)
         self.assertEqual(frame["Symbol"].to_list(), ["ETH-USD"])
 
 
@@ -306,7 +303,7 @@ class CryptoIngestionTests(unittest.TestCase):
         days = [friday + timedelta(days=i) for i in range(3)]
         provider = FakeProvider(bars(days, priced_crypto_symbols()))
         worker = IngestionWorker(self.path, horizon=friday)
-        with patch("quant.ingestion.YahooProvider", return_value=provider):
+        with patch("quant.ingestion.DailyProvider", return_value=provider):
             worker._sync_crypto(days[1])
             IngestionWorker(self.path, horizon=friday)._sync_crypto(days[1])
             worker._sync_crypto(days[2])
@@ -323,7 +320,7 @@ class CryptoIngestionTests(unittest.TestCase):
         weekend = [friday, friday + timedelta(days=1), friday + timedelta(days=2)]
         provider = FakeProvider(bars(weekend, [*priced_crypto_symbols(), "SPY", "AAPL"]))
         worker = IngestionWorker(self.path, horizon=friday)
-        with (patch("quant.ingestion.YahooProvider", return_value=provider),
+        with (patch("quant.ingestion.DailyProvider", return_value=provider),
               patch("quant.calendars.datetime") as clock,
               patch.object(worker.stop_event, "is_set", side_effect=[False, False, False, True]),
               patch.object(worker.stop_event, "wait") as wait):

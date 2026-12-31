@@ -139,7 +139,7 @@ class LedgerService:
         closing = self.store.get("snapshot",ledger["closingSnapshotId"])["payload"]
         symbols = sorted({p["symbol"] for p in opening["positions"]+closing["positions"]} | {e["symbol"] for e in ledger["events"] if e["symbol"]})
         history = MarketDataRepository(self.path,read_only=True).load(symbols,start=date.fromisoformat(opening["date"]),end=date.fromisoformat(closing["date"]))
-        # Yahoo Close is split-adjusted. Reconstruct the opening-share basis using
+        # Alpaca split bars are split-adjusted. Reconstruct the opening-share basis using
         # declared splits within this period; without a complete action ledger no
         # actual performance is claimed. Terminal values must still reconcile.
         import polars as pl
@@ -148,7 +148,7 @@ class LedgerService:
                 history = history.with_columns(pl.when((pl.col("Symbol")==event["symbol"]) & (pl.col("Date")<date.fromisoformat(event["date"])))
                     .then(pl.col("Close")*event["ratio"]).otherwise(pl.col("Close")).alias("Close"))
         return {**ledger_performance(opening,closing,ledger["events"],history,ledger["complete"]),
-                "provider":"yahoo","currency":"USD","priceBasis":"close_reconstructed_with_declared_splits"}
+                "provider":"alpaca","currency":"USD","priceBasis":"close_reconstructed_with_declared_splits"}
 
 
 class AccountPerformanceService:
@@ -221,7 +221,7 @@ class AccountPerformanceService:
         if history.height==100000:
             raise ValueError('NAV market-data limit reached; shorten the period')
         metadata,_=market.readiness_inputs([*symbols,body.benchmark],start,end)
-        # Yahoo Close uses the latest share basis. Undo known splits, including
+        # Alpaca split bars use the latest share basis. Undo known splits, including
         # splits after these checkpoints, to recover each date's quantity basis.
         split_history=self.users.transactions(body.account,start,limit=10000)
         if len(split_history)==10000:
@@ -316,7 +316,7 @@ class AccountPerformanceService:
             result.update(timeWeightedReturn=None,moneyWeightedReturnAnnualized=None)
         return {**result,'history':rows,'risk':risk,'profitContributions':contribution,
                 'warnings':result['warnings']+reasons,'checkpointDifferences':discrepancies,'corrections':corrections,
-                'account':body.account,'currency':'USD','provider':'yahoo','priceBasis':'close_reconstructed_with_declared_splits',
+                'account':body.account,'currency':'USD','provider':'alpaca','priceBasis':'close_reconstructed_with_declared_splits',
                 'sourceRevision':revision,'methodologyVersion':'account-nav-v1','transactionIds':[t['id'] for t in transactions],
                 'priceDigest':hashlib.sha256(canonical(used_prices).encode()).hexdigest(),'prices':used_prices,
                 'conventions':{'annualization':252,'riskFreeRate':0,'events':'end_of_day',

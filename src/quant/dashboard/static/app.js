@@ -877,7 +877,8 @@ async function renderScreener() {
     content
   );
   app.replaceChildren(root);
-  await drawScreener(content, [], "1y");
+  content.replaceChildren(element("p", { class: "muted" },
+    "Enter symbols or leave the field blank to screen your holdings."));
 }
 
 async function drawScreener(content, symbols, period) {
@@ -1006,11 +1007,11 @@ function initializeSecuritySearch() {
   });
 }
 
-const MARKET_INDICES = [
-  { symbol: "^GSPC", label: "S&P 500" },
-  { symbol: "^IXIC", label: "NASDAQ" },
-  { symbol: "^DJI", label: "DOW" },
-  { symbol: "^RUT", label: "RUSSELL" },
+const MARKET_ETFS = [
+  { symbol: "SPY", label: "SPY" },
+  { symbol: "QQQ", label: "QQQ" },
+  { symbol: "DIA", label: "DIA" },
+  { symbol: "IWM", label: "IWM" },
 ];
 
 async function renderMarketStrip(refresh = false) {
@@ -1023,12 +1024,12 @@ async function renderMarketStrip(refresh = false) {
   }
   try {
     const { quotes } = await api.quotes(
-      MARKET_INDICES.map((market) => market.symbol),
+      MARKET_ETFS.map((market) => market.symbol),
       refresh
     );
     const bySymbol = new Map(quotes.map((quote) => [quote.symbol, quote]));
     const content = element("div", { class: "market-strip-inner" });
-    for (const market of MARKET_INDICES) {
+    for (const market of MARKET_ETFS) {
       const quote = bySymbol.get(market.symbol);
       if (!quote || quote.error) continue;
       content.append(

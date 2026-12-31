@@ -1,13 +1,14 @@
 from collections.abc import Iterable
-from datetime import date, datetime, time
-import math
+from datetime import date, datetime, time, timedelta, timezone
+import json
+import logging
+from urllib.parse import quote
 from urllib.request import Request, urlopen
-from zoneinfo import ZoneInfo
 
 from lxml import html as lxml_html
 import polars as pl
-import yfinance as yf
 
+from quant import alpaca
 from quant.calendars import latest_completed_session
 from quant.crypto_assets import CRYPTO_CALENDAR, is_crypto_symbol, yahoo_symbol_for
 
@@ -26,13 +27,56 @@ MARKET_DATA_SCHEMA = {
     "Last Price": pl.Float64,
     "Volume": pl.Int64,
 }
-EASTERN_TIME = ZoneInfo("America/New_York")
-EOD_SETTLEMENT_TIME = time(20, 0)
 
 
 def normalize_symbol(symbol: str) -> str:
     """Use the provider share-class spelling at explicit symbol intake boundaries."""
-    return symbol.strip().upper().replace('.', '-')
+    return symbol.strip().upper()
+
+
+def _crypto_rows(symbol, start, last):
+    ticker = yahoo_symbol_for(symbol)
+    if not ticker:
+        raise ValueError("No crypto price source")
+    zone = timezone.utc
+    first = int(datetime.combine(start, time(), zone).timestamp())
+    rows = []
+    url = (
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}"
+        f"?period1={first}&period2={last}&interval=1d"
+    )
+    with urlopen(
+        Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=8
+    ) as response:
+        chart = json.load(response)["chart"]["result"][0]
+    meta = chart["meta"]
+    if (
+        meta["symbol"] != ticker
+        or meta["currency"] != "USD"
+        or meta["exchangeTimezoneName"] != "UTC"
+        or meta["instrumentType"] != "CRYPTOCURRENCY"
+    ):
+        raise ValueError("Unexpected Yahoo instrument")
+    prices = chart["indicators"]["quote"][0]
+    adjusted = chart["indicators"]["adjclose"][0]["adjclose"]
+    for i, stamp in enumerate(chart["timestamp"]):
+        day = datetime.fromtimestamp(stamp, zone).date()
+        close = prices["close"][i]
+        if day >= start and close and adjusted[i]:
+            rows.append(
+                (
+                    day,
+                    symbol,
+                    prices["open"][i],
+                    prices["high"][i],
+                    prices["low"][i],
+                    close,
+                    adjusted[i],
+                    close,
+                    prices["volume"][i],
+                )
+            )
+    return rows
 
 
 def get_sp500_constituents() -> pl.DataFrame:
@@ -75,85 +119,31 @@ def get_market_history(
     if not symbols:
         return pl.DataFrame(schema=MARKET_DATA_SCHEMA)
 
-    # Yahoo uses dashes for share classes while the index uses dots.
-    yahoo_to_index_symbol = {}
-    for symbol in symbols:
-        ticker = yahoo_symbol_for(symbol) if is_crypto_symbol(symbol) else normalize_symbol(symbol)
-        if ticker is not None:
-            yahoo_to_index_symbol[ticker] = symbol
-    if not yahoo_to_index_symbol:
-        raise RuntimeError("No Yahoo price source for requested symbols")
-    download_options = {
-        "tickers": list(yahoo_to_index_symbol),
-        "interval": "1d",
-        "auto_adjust": False,
-        "progress": False,
-        "threads": True,
-        "group_by": "column",
-    }
-    if start is None:
-        download_options["period"] = "5d"
-    else:
-        download_options["start"] = start
-    try:
-        history = yf.download(**download_options)
-    except Exception as error:
-        raise RuntimeError("Yahoo market data request failed") from error
-    if history.empty:
-        raise RuntimeError(f"No market data returned for: {', '.join(symbols)}")
-
-    fields = {
-        "Open": history["Open"],
-        "High": history["High"],
-        "Low": history["Low"],
-        "Close": history["Close"],
-        "Adjusted Close": history["Adj Close"],
-        "Volume": history["Volume"],
-    }
-    closes = fields["Close"]
-    rows = []
-    for yahoo_symbol, index_symbol in yahoo_to_index_symbol.items():
-        if yahoo_symbol not in closes.columns:
-            continue
-
-        cutoff = latest_completed_session(calendar=CRYPTO_CALENDAR) if is_crypto_symbol(index_symbol) else None
-        prices = closes[yahoo_symbol].dropna()
-        for trading_date, price in prices.items():
-            session_date = (
-                trading_date.date()
-                if hasattr(trading_date, "date")
-                else trading_date
-            )
-            completed = session_date <= cutoff if cutoff else _is_completed_daily_bar(session_date)
-            if not completed:
-                continue
-            values = {
-                name: columns.at[trading_date, yahoo_symbol]
-                for name, columns in fields.items()
-            }
-            close = float(price)
-            if not math.isfinite(close) or close <= 0:
-                raise RuntimeError(
-                    f"Yahoo returned an invalid close for {index_symbol}"
+    equities = [s for s in symbols if not is_crypto_symbol(s)]
+    crypto = [s for s in symbols if is_crypto_symbol(s) and yahoo_symbol_for(s)]
+    start = start or latest_completed_session() - timedelta(days=10)
+    frames = []
+    if equities:
+        frames.append(alpaca.history(equities, start))
+    if crypto:
+        last = int(datetime.now().timestamp())
+        cutoff = latest_completed_session(calendar=CRYPTO_CALENDAR)
+        rows = []
+        for symbol in crypto:
+            try:
+                rows.extend(_crypto_rows(symbol, start, last))
+            except Exception as error:
+                logging.getLogger(__name__).warning(
+                    "Crypto chart unavailable for %s: %s", symbol, type(error).__name__
                 )
-            rows.append(
-                {
-                    "Date": session_date,
-                    "Symbol": index_symbol,
-                    "Open": _optional_float(values["Open"]),
-                    "High": _optional_float(values["High"]),
-                    "Low": _optional_float(values["Low"]),
-                    "Close": close,
-                    "Adjusted Close": _optional_float(values["Adjusted Close"]),
-                    "Last Price": close,
-                    "Volume": _optional_volume(values["Volume"]),
-                }
+        frames.append(
+            pl.DataFrame(rows, schema=MARKET_DATA_SCHEMA, orient="row").filter(
+                pl.col("Date") <= cutoff
             )
-
-    return pl.DataFrame(
-        rows,
-        schema=MARKET_DATA_SCHEMA,
-    ).sort(["Date", "Symbol"])
+        )
+    if not frames:
+        raise RuntimeError("No price source for requested symbols")
+    return pl.concat(frames)
 
 
 def get_latest_market_data(symbols: Iterable[str]) -> pl.DataFrame:
@@ -171,10 +161,7 @@ def get_latest_market_data(symbols: Iterable[str]) -> pl.DataFrame:
 
     history = get_market_history(symbols)
     latest = (
-        history.sort("Date")
-        .group_by("Symbol", maintain_order=True)
-        .last()
-        .drop("Date")
+        history.sort("Date").group_by("Symbol", maintain_order=True).last().drop("Date")
     )
     return pl.DataFrame({"Symbol": symbols}).join(latest, on="Symbol", how="left")
 
@@ -216,30 +203,3 @@ def get_sp500_market_history(
         "Last Price",
         "Volume",
     )
-
-
-def _optional_float(value: object) -> float | None:
-    if value is None or math.isnan(float(value)):
-        return None
-    return float(value)
-
-
-def _optional_volume(value: object) -> int | None:
-    if value is None:
-        return None
-    number = float(value)
-    if math.isnan(number):
-        return None
-    if not math.isfinite(number) or number < 0 or not number.is_integer():
-        raise RuntimeError("Yahoo returned invalid volume")
-    return int(number)
-
-
-def _is_completed_daily_bar(
-    session_date: date,
-    now: datetime | None = None,
-) -> bool:
-    current = now.astimezone(EASTERN_TIME) if now else datetime.now(EASTERN_TIME)
-    if session_date < current.date():
-        return True
-    return session_date == current.date() and current.time() >= EOD_SETTLEMENT_TIME

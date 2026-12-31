@@ -22,7 +22,7 @@ creates a verified backup. Keep the service on loopback.
 `quant query request PATH` calls any documented alpha resource. GET is the default;
 POST uses `--method POST --json-file FILE` (or `-` for stdin). The CLI forwards JSON;
 it never opens SQLite, contacts providers, or computes financial results.
-OpenAPI at `/api/alpha/docs` is the source of truth for request models.
+OpenAPI at `/api/alpha/openapi.json` is the source of truth for request models.
 
 ## 1. Import a dated portfolio export
 
@@ -220,7 +220,7 @@ is withheld unless coverage and reconciliation pass. An optional `runId` pins th
 calculation to a frozen database that must already contain the ledger import.
 All dated events are treated
 as end-of-day. Non-trading-day events or missing prices can make daily valuation
-unavailable; prices are not interpolated. Yahoo's split-adjusted closes are
+unavailable; prices are not interpolated. Alpaca's split-adjusted closes are
 reconstructed using declared in-period splits, with reconciliation as a required
 gate. Later splits outside the ledger window can prevent reconciliation.
 

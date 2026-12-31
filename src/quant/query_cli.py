@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from collections.abc import Sequence
 from datetime import date
 from urllib.parse import quote
@@ -42,7 +43,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser = _build_parser()
         args = parser.parse_args(argv)
         _validate_args(args)
-        config = ClientConfig(args.base_url, args.timeout)
+        config = client_config(args.base_url, args.timeout)
         result = args.handler(ApiClient(config), args)
         _write_json(result, pretty=args.pretty, stream=sys.stdout)
     except CliUsageError as error:
@@ -227,6 +228,29 @@ def _request(client, args):
     return client.request(args.method, args.path, body=body)
 
 
+def client_config(url, timeout):
+    # An explicit destination must never inherit credentials for another host.
+    if url is not None:
+        return ClientConfig(url, timeout)
+    filename = os.getenv("QUANT_CLIENT_CONFIG")
+    path = Path(filename) if filename else Path.home() / ".config/quant/client.json"
+    if not filename and not path.exists():
+        return ClientConfig(DEFAULT_BASE_URL, timeout)
+    try:
+        if path.stat().st_mode & 0o077:
+            raise CliUsageError("Client credentials require mode 0600")
+        settings = json.loads(path.read_text())
+        base = settings["url"].rstrip("/") + "/api/alpha"
+        token = settings["token"]
+        if not isinstance(token, str) or not re.fullmatch(r"[-_A-Za-z0-9]{32,128}", token):
+            raise ValueError("Invalid client token")
+    except CliUsageError:
+        raise
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+        raise ValueError("Invalid Quant client configuration") from error
+    return ClientConfig(base, timeout, token)
+
+
 def _add_global_options(
     parser: argparse.ArgumentParser, *, suppress_defaults: bool = False
 ) -> None:
@@ -235,7 +259,7 @@ def _add_global_options(
         default=(
             argparse.SUPPRESS
             if suppress_defaults
-            else os.environ.get("QUANT_API_BASE_URL", DEFAULT_BASE_URL)
+            else os.environ.get("QUANT_API_BASE_URL")
         ),
         help="Quant alpha API base URL",
     )

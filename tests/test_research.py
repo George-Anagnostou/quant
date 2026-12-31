@@ -208,8 +208,6 @@ class CachedResearchServiceTests(unittest.TestCase):
             lambda: service.search("   "),
             lambda: service.search("x", 0),
             lambda: service.options("AAPL", "next friday"),
-            lambda: service.history("AAPL", period="4y"),
-            lambda: service.history("AAPL", interval="5m"),
             lambda: service.intraday("AAPL", interval="1d"),
         ]
 
@@ -321,7 +319,6 @@ class YahooResearchProviderTests(unittest.TestCase):
             provider.earnings("AAPL", 5),
             provider.options("AAPL", "2026-09-18", 1),
             provider.news("AAPL", 1),
-            provider.history("AAPL", "1mo", "1d", 1),
             provider.intraday("AAPL", "5d", "5m", 1),
         ]
 

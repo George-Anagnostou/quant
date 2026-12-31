@@ -25,10 +25,6 @@ CANDLE_LIMIT = 5_000
 OPTION_LIMIT = 5_000
 MAX_QUERY_LENGTH = 100
 
-HISTORY_PERIODS = frozenset(
-    {"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"}
-)
-DAILY_INTERVALS = frozenset({"1d", "5d", "1wk", "1mo", "3mo"})
 INTRADAY_PERIODS = frozenset({"1d", "5d", "1mo", "3mo"})
 INTRADAY_INTERVALS = frozenset(
     {"1m", "2m", "5m", "15m", "30m", "60m", "90m", "1h"}
@@ -68,14 +64,6 @@ class ResearchProvider(Protocol):
 
     def news(
         self, symbol: str, limit: int = 20
-    ) -> list[dict[str, JsonValue]]: ...
-
-    def history(
-        self,
-        symbol: str,
-        period: str = "1y",
-        interval: str = "1d",
-        limit: int = 500,
     ) -> list[dict[str, JsonValue]]: ...
 
     def intraday(
@@ -181,18 +169,6 @@ class YahooResearchProvider:
             lambda: ticker.get_news(count=limit),
         )
         return _json_records(result, limit)
-
-    def history(
-        self,
-        symbol: str,
-        period: str = "1y",
-        interval: str = "1d",
-        limit: int = 500,
-    ) -> list[dict[str, JsonValue]]:
-        period = _validate_choice("period", period, HISTORY_PERIODS)
-        interval = _validate_choice("interval", interval, DAILY_INTERVALS)
-        limit = _validate_limit(limit, CANDLE_LIMIT)
-        return self._history(symbol, period, interval, limit)
 
     def intraday(
         self,
@@ -430,23 +406,6 @@ class CachedResearchService:
         limit = _validate_limit(limit, NEWS_LIMIT)
         return self._cached(
             "news", (symbol, limit), lambda: self._provider.news(symbol, limit)
-        )
-
-    def history(
-        self,
-        symbol: str,
-        period: str = "1y",
-        interval: str = "1d",
-        limit: int = 500,
-    ) -> list[dict[str, JsonValue]]:
-        symbol = _normalize_symbol(symbol)
-        period = _validate_choice("period", period, HISTORY_PERIODS)
-        interval = _validate_choice("interval", interval, DAILY_INTERVALS)
-        limit = _validate_limit(limit, CANDLE_LIMIT)
-        return self._cached(
-            "history",
-            (symbol, period, interval, limit),
-            lambda: self._provider.history(symbol, period, interval, limit),
         )
 
     def intraday(

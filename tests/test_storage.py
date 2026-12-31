@@ -119,7 +119,7 @@ class MarketDataStorageTests(unittest.TestCase):
             )
             coverage = repository.coverage(["AAPL"]).row(0, named=True)
 
-        self.assertEqual(stored.get_column("Provider").to_list(), ["yahoo"] * 2)
+        self.assertEqual(stored.get_column("Provider").to_list(), ["alpaca"] * 2)
         self.assertTrue(all(stored.get_column("Retrieved At")))
         self.assertEqual(coverage["First Session"], date(2026, 8, 20))
         self.assertEqual(coverage["Last Session"], date(2026, 8, 21))

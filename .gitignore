@@ -1,6 +1,16 @@
 __pycache__/
 *.pyc
 .venv/
+.env
+.env.*
+!.env.example
+.ruff_cache/
+/client.json
+/remote.json
+/server.env
+/api-token
+/web-password
+/APCA_API_*
 data/*.db
 data/*.db-shm
 data/*.db-wal

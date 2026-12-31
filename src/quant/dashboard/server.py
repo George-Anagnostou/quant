@@ -229,20 +229,6 @@ def research_news(symbol: str, limit: int = 20) -> list[dict]:
     )
 
 
-@app.get("/api/research/{symbol}/history")
-def research_history(
-    symbol: str,
-    period: str = "1y",
-    interval: str = "1d",
-    limit: int = 500,
-) -> list[dict]:
-    return _service_response(
-        lambda: _dashboard_service.research_history(
-            symbol, period, interval, limit
-        )
-    )
-
-
 @app.get("/api/research/{symbol}/intraday")
 def research_intraday(
     symbol: str,

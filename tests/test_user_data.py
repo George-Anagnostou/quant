@@ -6,7 +6,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from quant.database import (
-    LOCAL_ADMIN_USER_ID,
     SCHEMA_VERSION,
     database_connection,
     initialize_database,

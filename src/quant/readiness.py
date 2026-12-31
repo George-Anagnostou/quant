@@ -2,6 +2,7 @@
 from datetime import date, datetime, timedelta
 from typing import Literal
 
+from quant.market_store import provider_label
 from quant.calendars import CALENDAR_VERSION, latest_completed_session, sessions
 from quant.contracts import StrictModel
 from quant.market_store import MarketDataRepository
@@ -44,7 +45,7 @@ class ReadinessData(StrictModel):
     date: date
     period: str
     benchmark: str
-    provider: Literal["yahoo"]
+    provider: Literal["alpaca", "yahoo", "mixed"]
     priceBasis: str
     expectedSession: date | None
     historyStart: date | None
@@ -140,7 +141,7 @@ def portfolio_readiness(path, snapshot, snapshot_id, period="1y", benchmark="SPY
         "limited" if any(state in {"ready", "limited"} for state in applicable) else "blocked")
     result = {"methodologyVersion": "portfolio-readiness-v1", "calendarVersion": CALENDAR_VERSION,
         "snapshotId": snapshot_id, "runId": run_id, "datasetSha256": dataset_sha256,
-        "date": as_of, "period": period, "benchmark": benchmark, "provider": "yahoo",
+        "date": as_of, "period": period, "benchmark": benchmark, "provider": provider_label(symbols),
         "priceBasis": "close_for_valuation_close_and_adjusted_close_for_risk_coverage",
         "expectedSession": expected[-1] if expected else None, "historyStart": expected[0] if expected else None,
         "requiredPricePoints": required, "status": status,

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import polars as pl
 
-from quant.crypto_assets import CRYPTO_CALENDAR, is_crypto_symbol
+from quant.crypto_assets import CRYPTO_ASSETS, CRYPTO_CALENDAR, is_crypto_symbol
 from quant.database import (
     DEFAULT_DATABASE_PATH,
     database_connection,
@@ -16,7 +16,28 @@ from quant.database import (
 )
 
 
-DEFAULT_PROVIDER = "yahoo"
+def provider_for(symbol):
+    return "yahoo" if is_crypto_symbol(symbol) else "alpaca"
+
+
+def provider_label(symbols):
+    sources = {provider_for(symbol) for symbol in symbols or ()}
+    return "mixed" if len(sources) > 1 else next(iter(sources), "alpaca")
+
+
+# Never stitch old Yahoo equity observations into Alpaca history.
+_PAIRS = ",".join("?" for _ in CRYPTO_ASSETS)
+_CURRENT = f"b.provider = CASE WHEN b.symbol IN ({_PAIRS}) THEN 'yahoo' ELSE 'alpaca' END"
+
+
+def _filter(provider):
+    if provider is None:
+        return [_CURRENT], list(CRYPTO_ASSETS)
+    if not provider.strip():
+        raise ValueError("Provider is required")
+    return ["b.provider = ?"], [provider.strip().lower()]
+
+
 MARKET_DATA_SCHEMA = {
     "Date": pl.Date,
     "Symbol": pl.String,
@@ -69,14 +90,14 @@ class MarketDataRepository:
                          WHERE b.security_id=s.id AND b.provider=? AND b.session_date<=? AND b.close>0)
                     ) AS latest_price_date
                     FROM securities s WHERE s.symbol IN ({placeholders})""",
-                [DEFAULT_PROVIDER, end.isoformat(), DEFAULT_PROVIDER, end.isoformat(), *symbols],
+                ["alpaca", end.isoformat(), "yahoo", end.isoformat(), *symbols],
             ).fetchall()
             rows = connection.execute(
                 f"""SELECT b.symbol, b.session_date FROM all_daily_bars b
-                    WHERE b.provider=? AND b.symbol IN ({placeholders})
+                    WHERE {_CURRENT} AND b.symbol IN ({placeholders})
                     AND b.session_date BETWEEN ? AND ? AND b.adjusted_close>0
                     AND b.close>0 ORDER BY b.session_date,b.symbol""",
-                [DEFAULT_PROVIDER, *symbols, start.isoformat(), end.isoformat()],
+                [*CRYPTO_ASSETS, *symbols, start.isoformat(), end.isoformat()],
             ).fetchall()
         frame = pl.DataFrame(
             [(row["symbol"], date.fromisoformat(row["session_date"])) for row in rows],
@@ -87,14 +108,15 @@ class MarketDataRepository:
     def save(
         self,
         market_data: pl.DataFrame,
-        provider: str = DEFAULT_PROVIDER,
+        provider: str | None = None,
     ) -> int:
         self.initialize()
         if market_data.is_empty():
             return 0
-        provider = provider.strip().lower()
-        if not provider:
-            raise ValueError("Provider is required")
+        if provider is not None:
+            provider = provider.strip().lower()
+            if not provider:
+                raise ValueError("Provider is required")
         _require_columns(market_data, {"Date", "Symbol"})
         if (
             "Close" not in market_data.columns
@@ -139,7 +161,7 @@ class MarketDataRepository:
                 (
                     row["Symbol"],
                     _date_string(row["Date"]),
-                    provider,
+                    provider or provider_for(row["Symbol"]),
                     open_price,
                     high,
                     low,
@@ -182,7 +204,7 @@ class MarketDataRepository:
         symbols: list[str] | None = None,
         start: date | None = None,
         end: date | None = None,
-        provider: str = DEFAULT_PROVIDER,
+        provider: str | None = None,
         columns: list[str] | None = None,
         limit: int | None = None,
         offset: int = 0,
@@ -197,8 +219,7 @@ class MarketDataRepository:
         if symbols is not None and not symbols:
             return _empty_market_data(selected)
 
-        conditions = ["b.provider = ?"]
-        parameters: list[object] = [provider.strip().lower()]
+        conditions, parameters = _filter(provider)
         if symbols is not None:
             symbols = list(
                 dict.fromkeys(
@@ -251,14 +272,10 @@ class MarketDataRepository:
     def coverage(
         self,
         symbols: list[str] | None = None,
-        provider: str = DEFAULT_PROVIDER,
+        provider: str | None = None,
     ) -> pl.DataFrame:
         self.initialize()
-        provider = provider.strip().lower()
-        if not provider:
-            raise ValueError("Provider is required")
-        conditions = ["b.provider = ?"]
-        parameters: list[object] = [provider]
+        conditions, parameters = _filter(provider)
         if symbols is not None:
             symbols = list(
                 dict.fromkeys(

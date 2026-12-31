@@ -1,22 +1,45 @@
 [Unit]
-Description=Quant local research service
+Description=Quant authenticated research server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=exec
 User=quant
 Group=quant
-WorkingDirectory=/opt/quant
+WorkingDirectory=/opt/quant/current
 StateDirectory=quant
-StateDirectoryMode=0750
-ExecStart=/opt/quant/.venv/bin/quant serve --host 127.0.0.1 --port 8001 --database /var/lib/quant/quant.db
+StateDirectoryMode=0700
+EnvironmentFile=/etc/quant/server.env
+LoadCredential=api-token:/etc/quant/api-token
+LoadCredential=web-password:/etc/quant/web-password
+LoadCredential=APCA_API_KEY_ID:/etc/quant/APCA_API_KEY_ID
+LoadCredential=APCA_API_SECRET_KEY:/etc/quant/APCA_API_SECRET_KEY
+Environment=QUANT_DATABASE=/var/lib/quant/quant.db
+Environment=QUANT_LOCAL_HOST=127.0.0.1:8001
+Environment=XDG_CACHE_HOME=/var/lib/quant/cache
+ExecStart=/opt/quant/current/bin/python -I -B -m uvicorn quant.dashboard.hosted:app --host 127.0.0.1 --port 8001 --no-proxy-headers --timeout-graceful-shutdown 5
 Restart=on-failure
 RestartSec=10
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:8001
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+TasksMax=128
+MemoryMax=1G
 
 [Install]
 WantedBy=multi-user.target

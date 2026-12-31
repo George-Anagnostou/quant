@@ -89,7 +89,7 @@ class PortfolioService:
         return {'date':day.isoformat(),'revision':state['revision'],'account':account,'currency':'USD',
                 'positions':positions,'lots':valued.to_dicts(),'summary':summary,'allocations':allocations,
                 'accounts':state['accounts'],'recordedRealizedGainsBySymbol':realized,
-                'methodologyVersion':'portfolio-analysis-v1','provider':'yahoo','priceBasis':'close',
+                'methodologyVersion':'portfolio-analysis-v1','provider':'alpaca','priceBasis':'close',
                 'warnings':warnings,'conventions':{'returns':'fractions','weights':'fraction of securities plus cash',
                     'unrealizedReturn':'gain on remaining cost basis, not account performance',
                     'dayGain':'current quantity times session price change; not adjusted for intraday trades',

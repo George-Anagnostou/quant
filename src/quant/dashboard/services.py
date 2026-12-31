@@ -5,6 +5,7 @@ from datetime import date, datetime
 
 import polars as pl
 
+from quant.market_store import provider_label
 from quant.analysis import summarize_allocation, summarize_portfolio
 from quant.database import is_database_initialized
 from quant.market_analysis import (
@@ -218,7 +219,7 @@ class DashboardService:
         available = [row for row in rows if row["sessionCount"]]
         return {
             "storage": "sqlite",
-            "provider": "yahoo",
+            "provider": provider_label(ordered_symbols),
             "summary": {
                 "securityCount": len(available),
                 "barCount": sum(row["sessionCount"] for row in available),
@@ -553,15 +554,6 @@ class DashboardService:
 
     def research_news(self, symbol: str, limit: int = 20) -> list[dict]:
         return self.research_service.news(symbol, limit)
-
-    def research_history(
-        self,
-        symbol: str,
-        period: str = "1y",
-        interval: str = "1d",
-        limit: int = 500,
-    ) -> list[dict]:
-        return self.research_service.history(symbol, period, interval, limit)
 
     def research_intraday(
         self,

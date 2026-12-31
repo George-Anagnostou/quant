@@ -1,7 +1,7 @@
 # Agent API contract and expansion
 
 The implementation now supports the personal research workflow described in
-[AGENT_WORKFLOW.md](AGENT_WORKFLOW.md). OpenAPI at `/api/alpha/docs` contains the
+[AGENT_WORKFLOW.md](AGENT_WORKFLOW.md). OpenAPI at `/api/alpha/openapi.json` contains the
 current request schemas. All durable writes use strict input models and immutable
 import identities; retrying identical content is safe, conflicting content fails.
 
@@ -37,9 +37,9 @@ fallback. POST `/research/sec` performs explicit durable provider ingestion.
 Market synchronization is queued through POST `/data/sync` and executed by the
 single worker. Read requests never enqueue hidden work.
 
-New durable writes require loopback access and same-origin browser requests.
-Identity remains local-admin. These protections are not a hosted authentication
-system. Keep the server on loopback.
+Development writes require loopback access and same-origin browser requests.
+The [hosted service](VPS_DEPLOYMENT.md) authenticates one owner and maps
+requests to the same `local-admin` identity.
 
 ## Reproducibility and compatibility
 

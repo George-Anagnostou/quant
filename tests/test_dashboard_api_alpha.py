@@ -207,7 +207,7 @@ class DashboardApiAlphaTests(unittest.TestCase):
                     "volume": 1_000,
                     "currency": "USD",
                     "asOf": "2026-08-21",
-                    "provider": "yahoo",
+                    "provider": "alpaca",
                     "retrievedAt": "2026-08-22T00:00:00+00:00",
                 },
                 {"symbol": "MISSING", "error": True},
@@ -267,10 +267,32 @@ class DashboardApiAlphaTests(unittest.TestCase):
 
         bar = result.data["bars"][0]
         self.assertEqual(bar["date"], "2026-08-21")
-        self.assertEqual(bar["provider"], "yahoo")
+        self.assertEqual(bar["provider"], "alpaca")
         self.assertIsNotNone(bar["retrievedAt"])
-        self.assertEqual(result.meta.priceBasis, "raw")
+        self.assertEqual(result.meta.priceBasis, "splitAdjusted")
         api_alpha.ApiEnvelope[api_alpha.BarsData].model_validate(result.model_dump())
+
+    def test_weekend_freshness_uses_the_asset_calendar(self) -> None:
+        from datetime import datetime, timezone
+
+        with patch.object(api_alpha, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 8, 23, 12, tzinfo=timezone.utc)
+            def status(provider):
+                return api_alpha._envelope({}, as_of="2026-08-21", provider=provider).meta.freshness
+            self.assertEqual(status("alpaca").status, "current")
+            self.assertEqual(status("yahoo").missingSessions, 1)
+            self.assertEqual(status("mixed").status, "unknown")
+
+    def test_crypto_bars_keep_their_own_price_basis(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "quant.db"
+            repo = MarketDataRepository(path)
+            repo.save(pl.DataFrame({"Date": [date(2026, 8, 21)], "Symbol": ["BTC-USD"],
+                                    "Close": [123.0], "Adjusted Close": [123.0]}))
+            service = DashboardService(UserDataRepository(path), repo)
+            result = api_alpha.bars_alpha("BTC-USD", service, limit=1)
+            self.assertEqual(result.meta.provider, "yahoo")
+            self.assertEqual(result.meta.priceBasis, "raw")
 
     @patch("quant.market_analysis.datetime")
     def test_derived_analytics_expose_storage_retrieval_time(self, clock) -> None:

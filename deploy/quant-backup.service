@@ -1,0 +1,21 @@
+[Unit]
+Description=Verified online backup of Quant SQLite
+
+[Service]
+Type=oneshot
+User=quant
+Group=quant
+WorkingDirectory=/opt/quant/current
+StateDirectory=quant-backup
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/quant
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+NoNewPrivileges=yes
+ExecStart=/bin/sh -ec 'exec /opt/quant/current/bin/python -I -B -m quant.cli data backup --database /var/lib/quant/quant.db --destination "/var/lib/quant-backup/quant-$(date -u +%%Y%%m%%dT%%H%%M%%SZ).db"'

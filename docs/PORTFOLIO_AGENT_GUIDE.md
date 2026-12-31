@@ -50,7 +50,7 @@ and security lots. Portfolio changes are handled by the agent command interface.
 
 Use `--base-url http://127.0.0.1:PORT/api/alpha` for an isolated server. CLI success
 and error envelopes and exit codes match `quant query`. `--json-file -` accepts
-stdin. Schemas are also in `/api/alpha/docs`.
+stdin. Schemas are also in `/api/alpha/openapi.json`.
 
 ## Normalize, preview, apply
 

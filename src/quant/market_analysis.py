@@ -12,7 +12,8 @@ from quant.analysis import (
     score_eod_momentum_screen,
     summarize_risk_metrics,
 )
-from quant.market_data import EASTERN_TIME, get_sp500_constituents
+from quant.calendars import EASTERN
+from quant.market_data import get_sp500_constituents
 from quant.market_store import MarketDataRepository
 from quant.quotes import resolve_market_history
 
@@ -71,7 +72,7 @@ def analyze_symbols(
 
     minimum_sessions = max(max(windows), 2)
     accepted_minimum_sessions = 1
-    start = datetime.now(EASTERN_TIME).date() - timedelta(
+    start = datetime.now(EASTERN).date() - timedelta(
         days=minimum_sessions * 2 + 30
     )
     required_columns = ["Date", "Symbol", "High", "Low", "Close", "Volume"]
@@ -233,7 +234,7 @@ def load_eod_analysis_history(
     requested = list(dict.fromkeys([*asset_symbols, benchmark_symbol]))
     required_prices = PERIOD_TARGET_RETURNS[period] + 1
     repository = repository or MarketDataRepository()
-    current_date = as_of or datetime.now(EASTERN_TIME).date()
+    current_date = as_of or datetime.now(EASTERN).date()
     start = min(
         current_date - timedelta(days=PERIOD_CALENDAR_LOOKBACK_DAYS[period]),
         current_date.replace(year=current_date.year - 1, month=12, day=20),

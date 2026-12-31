@@ -11,7 +11,7 @@ from unittest.mock import patch
 import polars as pl
 
 from quant.calendars import sessions, latest_completed_session
-from quant.contracts import SnapshotInput, RunInput, ReportInput, EvidenceInput, LedgerInput
+from quant.contracts import SnapshotInput, RunInput, ReportInput, EvidenceInput
 from quant.database import SCHEMA_VERSION, initialize_database, database_connection, backup_database, _create_schema
 from quant.discovery import DiscoveryService, momentum_experiment
 from quant.fundamentals import FundamentalService, SECProvider
@@ -19,7 +19,6 @@ from quant.ingestion import IngestionService, IngestionWorker
 from quant.ledger import ledger_performance, money_weighted_return
 from quant.market_store import MarketDataRepository
 from quant.platform_service import PlatformService
-from quant.record_store import RecordRepository
 from quant.workflows import ResearchWorkflow
 
 
@@ -39,7 +38,7 @@ def snapshot(key="snapshot1",day="2026-08-31",quantity=10, cash=1000, value=1500
 
 
 class FakeProvider:
-    name="yahoo"
+    name=None
     def __init__(self,history):
         self.frame=history
         self.calls=[]

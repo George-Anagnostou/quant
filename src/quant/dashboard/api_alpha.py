@@ -15,8 +15,10 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from quant.market_store import provider_label
 from quant.dashboard.services import DashboardService
-from quant.market_data import EASTERN_TIME
+from quant.calendars import EASTERN, freshness
+from quant.crypto_assets import CRYPTO_CALENDAR
 
 
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9^][A-Z0-9.^=_-]{0,31}$")
@@ -572,7 +574,7 @@ def quotes_alpha(service: Service, symbols: str) -> ApiEnvelope:
         {"quotes": quotes, "missingSymbols": missing},
         as_of=min(item["date"] for item in quotes),
         retrieved_at=min(item["retrievedAt"] for item in quotes),
-        provider="yahoo",
+        provider=provider_label([q["symbol"] for q in quotes]),
         price_basis="close",
         warnings=(
             [
@@ -622,7 +624,7 @@ def bars_alpha(
         as_of=bars[-1]["date"],
         retrieved_at=max(item["retrievedAt"] for item in bars),
         provider=bars[-1]["provider"],
-        price_basis="raw",
+        price_basis="splitAdjusted" if bars[-1]["provider"] == "alpaca" else "raw",
         warnings=warnings,
     )
 
@@ -673,7 +675,7 @@ def technicals_alpha(
         },
         as_of=points[-1]["date"],
         retrieved_at=_retrieved_at(service, [symbol]),
-        provider="yahoo",
+        provider=provider_label([symbol]),
         price_basis=priceBasis,
         warnings=[ApiWarning.model_validate(warning) for warning in result["warnings"]],
     )
@@ -713,7 +715,7 @@ def risk_alpha(
         data,
         as_of=as_of,
         retrieved_at=_retrieved_at(service, [*parsed, benchmark]),
-        provider="yahoo",
+        provider=provider_label([*parsed, benchmark]),
         price_basis="adjustedClose",
         warnings=_symbol_warnings(data["unavailableSymbols"]),
     )
@@ -762,7 +764,7 @@ def screener_alpha(
             service,
             [*[item["symbol"] for item in data["rows"]], benchmark],
         ),
-        provider="yahoo",
+        provider=provider_label([*(r["symbol"] for r in rows), benchmark]),
         price_basis="adjustedClose",
         warnings=_symbol_warnings(data["unavailableSymbols"]),
     )
@@ -856,7 +858,7 @@ def portfolio_alpha(service: Service) -> ApiEnvelope:
             if as_of_values
             else None
         ),
-        provider="yahoo" if as_of_values else None,
+        provider=provider_label([p["symbol"] for p in positions if p["marketDataAvailable"]]) if as_of_values else None,
         price_basis="close" if as_of_values else None,
         warnings=(
             [
@@ -914,7 +916,7 @@ def portfolio_risk_alpha(
                 benchmark,
             ],
         ),
-        provider="yahoo",
+        provider=provider_label([*(r["symbol"] for r in data["returnContributions"]), benchmark]),
         price_basis="adjustedClose",
         warnings=warnings,
     )
@@ -965,13 +967,16 @@ def _envelope(
     price_basis: str | None = None,
     warnings: list[ApiWarning] | None = None,
 ) -> ApiEnvelope:
-    freshness = _freshness(as_of)
+    # Daily Yahoo observations are UTC crypto pairs. Mixed results have no
+    # single session calendar; per-security status lives in /data/quality.
+    calendar = {"yahoo": CRYPTO_CALENDAR, "mixed": None}.get(provider, "XNYS")
+    status = _freshness(as_of, calendar)
     response_warnings = list(warnings or [])
-    if freshness.status == "stale":
+    if status.status == "stale":
         response_warnings.append(
             ApiWarning(
                 code="stale_data",
-                message="Latest stored observation precedes the latest completed XNYS session",
+                message=f"Latest stored observation precedes the latest completed {calendar} session",
             )
         )
     return ApiEnvelope(
@@ -982,21 +987,21 @@ def _envelope(
             retrievedAt=retrieved_at,
             provider=provider,
             priceBasis=price_basis,
-            freshness=freshness,
+            freshness=status,
         ),
         warnings=response_warnings,
     )
 
 
-def _freshness(as_of: str | None) -> Freshness:
-    if as_of is None:
+def _freshness(as_of: str | None, calendar: str | None) -> Freshness:
+    if as_of is None or calendar is None:
         return Freshness(
             status="unknown", ageCalendarDays=None, staleAfterCalendarDays=None
         )
-    from quant.calendars import freshness
-    age = (datetime.now(EASTERN_TIME).date() - date.fromisoformat(as_of)).days
+    now = datetime.now(timezone.utc if calendar == CRYPTO_CALENDAR else EASTERN)
+    age = (now.date() - date.fromisoformat(as_of)).days
     try:
-        state = freshness(as_of)
+        state = freshness(as_of, calendar, now)
     except ValueError:
         state = {"status":"unknown","latestCompletedSession":None,"missingSessions":None}
     return Freshness(
@@ -1120,7 +1125,7 @@ def _raise_insufficient(message: str) -> None:
 def _empty_data_status(symbols: list[str] | None) -> dict:
     return {
         "storage": "sqlite",
-        "provider": "yahoo",
+        "provider": provider_label(symbols),
         "summary": {
             "securityCount": 0,
             "barCount": 0,

@@ -5,6 +5,28 @@ market and portfolio data, Polars performs financial calculations, and FastAPI
 provides one contract shared by the CLI and dashboard. Agents investigate and
 interpret results without implementing their own financial calculation path.
 
+For the authenticated system service, see the
+[Linux deployment guide](docs/VPS_DEPLOYMENT.md) and [upgrade instructions](docs/UPGRADE.md).
+The development commands below serve the same dashboard without the hosted authentication layer.
+Never reverse proxy that development server or point it at a running server's database.
+
+## Design principles
+
+Quant is a toolbox for humans and agents. Keep its vocabulary broad and
+each operation small. A new workflow should first try composing existing
+operations. Keep orchestration and interpretation outside the calculation
+engine. The CLI, browser and future agent adapters share the same services.
+
+- Separate acquisition, storage, calculation and presentation. Reads never
+  silently download data. Explicit jobs can fetch or refresh observations.
+- Give machine clients stable, documented inputs, structured output, meaningful
+  exit codes and diagnostics on stderr. Keep menus optional.
+- Preserve observation dates, retrieval times, sources, assumptions and
+  warnings. Return durable handles for saved work; a live query alone is
+  insufficient for replay. Test calculations with frozen inputs.
+- Narrow deployment permissions independently of the tool catalog. A new
+  command does not automatically become a network endpoint.
+
 ## Run
 
 ```sh
@@ -14,7 +36,9 @@ uv run quant serve
 
 Python 3.14 is pinned in `.python-version`. The server listens at
 http://127.0.0.1:8001. It serves stored data while a single background worker
-synchronizes Yahoo daily history. `--no-sync` disables all scheduled ingestion;
+synchronizes Alpaca historical SIP equities and Yahoo crypto. Supply
+`APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` for development, using a paper account.
+`--no-sync` disables all scheduled ingestion;
 `--database PATH` selects an isolated store. An optional `--horizon YYYY-MM-DD`
 overrides the defaults of ten years for personal symbols/benchmarks and five years
 for the current S&P universe. Other options are `--host`, `--port`, and
@@ -22,7 +46,8 @@ for the current S&P universe. Other options are `--host`, `--port`, and
 
 Keep the server on loopback. The current identity is `local-admin`; new durable
 write endpoints enforce loopback access and same-origin browser requests.
-Hosted accounts and network authentication remain outside this personal release.
+When using a development server, set `QUANT_API_BASE_URL=http://127.0.0.1:8001/api/alpha`
+to bypass the hosted client configuration.
 For the supported single-host, private VPS setup, see
 [the deployment guide](docs/VPS_DEPLOYMENT.md).
 
@@ -94,7 +119,7 @@ evidence-backed investment candidates have separate roles.
 ## API
 
 - `/` is the existing dashboard; legacy analysis routes remain available; watchlist routes have been removed.
-- `/api/alpha/docs` documents the agent contract and write request schemas.
+- `/api/alpha/openapi.json` documents the agent contract and write request schemas.
 - `/api/alpha/capabilities` describes methods, conventions, features, and limits.
 - `/api/alpha/data/quality` and `/data/gaps` explain stored data readiness.
 - `/api/alpha/portfolio/snapshots` imports dated account observations.
@@ -109,11 +134,13 @@ configure `QUANT_SEC_USER_AGENT` with an identifying name and contact email.
 
 ## Data and financial conventions
 
-`data/quant.db` is authoritative. Schemas v1 through v4 upgrade non-destructively to v5 with a
+The hosted service owns `/var/lib/quant/quant.db`. Development commands default
+to a separate `data/quant.db`. Schemas v1 through v4 upgrade non-destructively to v5 with a
 verified pre-migration backup. Unknown/unversioned database layouts are not
 silently converted. SQLite uses WAL, foreign keys, short transactions, and
 provider-separated bars. Online backups use SQLite's backup interface and verify
-integrity and foreign keys. Make an additional backup with:
+integrity and foreign keys. To back up the hosted service, run
+`sudo systemctl start quant-backup.service` on the host. For development use:
 
 ```sh
 uv run quant data backup --destination /absolute/path/quant-backup.db

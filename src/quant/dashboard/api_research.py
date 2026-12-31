@@ -22,6 +22,8 @@ Platform=Annotated[PlatformService,Depends(platform)]
 
 
 def local_write(request:Request):
+    if getattr(request.state, "owner_write", False):
+        return
     if request.client is None or request.client.host not in {"127.0.0.1","::1"} or request.url.hostname not in {"127.0.0.1","localhost","::1"}:
         raise HTTPException(403,detail={"code":"local_write_required","message":"Writes require loopback access"})
     origin=request.headers.get("origin")

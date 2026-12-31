@@ -140,3 +140,7 @@ def run_server(**options) -> None:
     from quant.dashboard.server import run
 
     run(**options)
+
+
+if __name__ == "__main__":
+    main()

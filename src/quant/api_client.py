@@ -4,7 +4,7 @@ import json
 import math
 import socket
 from http.client import HTTPException
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -46,6 +46,7 @@ class _NoRedirect(HTTPRedirectHandler):
 class ClientConfig:
     base_url: str
     timeout: float = 30.0
+    token: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.base_url, str) or any(
@@ -54,6 +55,8 @@ class ClientConfig:
         ):
             raise ValueError("API base URL cannot contain whitespace or control characters")
         parsed = urlsplit(self.base_url)
+        if self.token and parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "::1"}:
+            raise ValueError("Bearer credentials require HTTPS or loopback")
         try:
             port = parsed.port
         except ValueError as error:
@@ -111,6 +114,8 @@ class ApiClient:
                 url = f"{url}?{encoded}"
         payload = None
         headers = {"Accept": "application/json"}
+        if self.config.token:
+            headers["Authorization"] = f"Bearer {self.config.token}"
         if body is not None:
             payload = json.dumps(
                 body,

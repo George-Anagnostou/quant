@@ -17,7 +17,7 @@ import polars as pl
 from quant.calendars import EASTERN, SUPPORTED_CALENDARS, latest_completed_session, sessions
 from quant.crypto_assets import CRYPTO_ASSETS, CRYPTO_CALENDAR, is_crypto_symbol, priced_crypto_symbols
 from quant.database import database_connection, initialize_database
-from quant.market_store import MarketDataRepository
+from quant.market_store import MarketDataRepository, provider_for
 from quant.record_store import utc_now
 from quant.user_data import UserDataRepository
 
@@ -39,13 +39,13 @@ def sync_calendars(symbols):
 
 
 class MarketProvider(Protocol):
-    name: str
+    name: str | None
     def constituents(self) -> pl.DataFrame: ...
     def history(self, symbols: list[str], start: date) -> pl.DataFrame: ...
 
 
-class YahooProvider:
-    name = "yahoo"
+class DailyProvider:
+    name = None
 
     def constituents(self):
         from quant.market_data import get_sp500_constituents
@@ -73,7 +73,7 @@ def ingestion_lock(path):
 class IngestionService:
     def __init__(self, path: Path, provider: MarketProvider | None = None,
                  sleep: Callable = time.sleep):
-        self.path, self.provider, self.sleep = path, provider or YahooProvider(), sleep
+        self.path, self.provider, self.sleep = path, provider or DailyProvider(), sleep
         self.market = MarketDataRepository(path)
         self.known_us_symbols = set()
         self.provider_calls_remaining: int | None = None
@@ -116,7 +116,7 @@ class IngestionService:
             else:
                 universe, personal = [], [s.strip().upper() for s in symbols]
             symbols = list(dict.fromkeys(s.strip().upper() for s in symbols))
-            self.known_us_symbols = set(universe) | {"SPY"}
+            self.known_us_symbols = set(universe) | set(benchmarks)
             if not symbols or len(symbols) > 2000:
                 raise ValueError("Sync requires 1-2000 symbols")
             run_id = run_id or str(uuid.uuid4())
@@ -157,7 +157,7 @@ class IngestionService:
             self._execute(run["id"], batch_size, latest, crypto_latest)
 
     def plan(self, symbol, horizon, latest):
-        history = self.market.load([symbol], provider=self.provider.name)
+        history = self.market.load([symbol], provider=(self.provider.name or provider_for(symbol)))
         if history.is_empty():
             return horizon, ["backfill"]
         first, last = history["Date"].min(), history["Date"].max()
@@ -292,6 +292,7 @@ class IngestionService:
             self.provider_budget_warning_logged = True
 
     def _publish(self, symbol, incoming, latest):
+        provider = self.provider.name or provider_for(symbol)
         required = {"Date", "Symbol", "Open", "High", "Low", "Close", "Adjusted Close", "Volume"}
         if not required.issubset(incoming.columns):
             raise ValueError("Provider frame lacks canonical daily-bar columns")
@@ -299,7 +300,7 @@ class IngestionService:
         if incoming.is_empty() or incoming.filter(pl.col("Symbol") != symbol).height:
             raise ValueError("Invalid provider symbol/date range")
         incoming = _null_invalid_ohlc_fields(incoming)
-        old = self.market.load([symbol], provider=self.provider.name)
+        old = self.market.load([symbol], provider=provider)
         changed = False
         fields = ["Open", "High", "Low", "Close", "Adjusted Close", "Volume"]
         if not old.is_empty():
@@ -324,16 +325,16 @@ class IngestionService:
                 incoming = replacement
         with database_connection(self.path,read_only=True) as db:
             alias = db.execute("SELECT s.symbol FROM provider_symbols p JOIN securities s ON s.id=p.security_id WHERE provider=? AND provider_symbol=?",
-                               (self.provider.name,symbol.replace('.', '-'))).fetchone()
+                               (provider, symbol)).fetchone()
             if alias and alias[0] != symbol:
                 raise ValueError("Provider symbol already belongs to another canonical security")
         # save validates the entire frame before the per-symbol atomic upsert.
-        saved = self.market.save(incoming, provider=self.provider.name)
+        saved = self.market.save(incoming, provider=provider)
         with database_connection(self.path) as db:
             if symbol in self.known_us_symbols:
                 db.execute("UPDATE securities SET currency=COALESCE(currency,'USD'),calendar=COALESCE(calendar,'XNYS'),instrument_type=COALESCE(instrument_type,'us_listed') WHERE symbol=?", (symbol,))
             db.execute("INSERT INTO provider_symbols SELECT id,?,? FROM securities WHERE symbol=? ON CONFLICT(security_id,provider) DO UPDATE SET provider_symbol=excluded.provider_symbol",
-                       (self.provider.name, symbol.replace('.', '-'), symbol))
+                       (provider, symbol, symbol))
             db.execute("UPDATE data_issues SET resolved_at=? WHERE symbol=? AND code='ingestion_failed'", (utc_now(), symbol))
         return saved
 
@@ -343,7 +344,7 @@ class IngestionService:
                        (symbol, code, day, utc_now(), utc_now(), detail))
 
     def _audit_gaps(self, symbol, latest):
-        history = self.market.load([symbol], provider=self.provider.name)
+        history = self.market.load([symbol], provider=(self.provider.name or provider_for(symbol)))
         first = history["Date"].min()
         with database_connection(self.path, read_only=True) as db:
             calendar = db.execute("SELECT calendar FROM securities WHERE symbol=?", (symbol,)).fetchone()[0]
@@ -375,7 +376,8 @@ class IngestionService:
 
 
 class IngestionWorker:
-    def __init__(self, path, **options):
+    def __init__(self, path, *, backup=True, **options):
+        self.backup = backup
         self.path, self.options = path, options
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._loop, name="quant-ingestion", daemon=True)
@@ -418,7 +420,7 @@ class IngestionWorker:
                         service.synchronize(**self.options)
                     from quant.database import backup_database
                     backup = self.path.with_name(f"{self.path.name}.{latest.isoformat()}.backup")
-                    if not backup.exists():
+                    if self.backup and not backup.exists():
                         backup_database(self.path, backup)
                     self._check_equity_data(latest)
                     last_session = latest
@@ -468,7 +470,7 @@ class IngestionWorker:
                 """SELECT s.symbol, MAX(b.session_date) AS last_session
                 FROM sync_coverage c
                 JOIN securities s ON s.symbol=c.symbol
-                LEFT JOIN daily_bars b ON b.security_id=s.id AND b.provider='yahoo'
+                LEFT JOIN daily_bars b ON b.security_id=s.id AND b.provider='alpaca'
                 WHERE s.calendar='XNYS'
                 GROUP BY s.symbol"""
             ).fetchall()

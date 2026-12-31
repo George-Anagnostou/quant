@@ -7,6 +7,7 @@ import uuid
 
 import polars as pl
 
+from quant.market_store import provider_label
 from quant.analysis import (analyze_portfolio, summarize_allocation,
     calculate_daily_returns, summarize_risk_metrics, calculate_benchmark_metrics,
     calculate_portfolio_history, calculate_endpoint_return_contributions,
@@ -106,7 +107,7 @@ def portfolio_review(path, snapshot, previous=None, period="1y", benchmark="SPY"
                 for s in sorted(set(prior)|set(quantities))] if previous else [])
     weights = [v/100 for v in priced["Weight %"].to_list()]
     result = {"methodologyVersion":METHOD_VERSION, "date":snapshot["date"], "period":period,
-              "provider":"yahoo", "currency":"USD", "priceBasis":"adjustedClose_for_returns_close_for_valuation",
+              "provider":provider_label([*symbols, benchmark]), "currency":"USD", "priceBasis":"adjustedClose_for_returns_close_for_valuation",
               "benchmark":benchmark, "account":snapshot["account"], "positions":records(current),
               "cash":snapshot["cash"], "accountValue":account_value, "observedSnapshotValue":observed_value,
               "allocations":allocations, "concentration":{"largestWeight":max(weights,default=None),

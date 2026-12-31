@@ -117,7 +117,7 @@ A declared split uses `{"action":"split","account":"Main brokerage","symbol":"AA
 It changes all matching lot quantities while preserving total basis and acquisition
 dates. NAV replay restores historical quote/share units using recorded splits.
 Splits already known after a requested historical NAV period are also considered
-when undoing Yahoo's split-adjusted price basis. Unrecorded corporate actions cannot
+when undoing Alpaca's split-adjusted price basis. Unrecorded corporate actions cannot
 be inferred from the transaction book; a completeness attestation must cover them.
 Cash-in-lieu, mergers, spinoffs, transfers with basis, margin, and short positions
 remain outside this first transaction implementation.
@@ -226,6 +226,7 @@ floating-point analytics; applied transactions retain decimal book values.
 | GET | `/portfolio/nav/{id}`, `/portfolio/nav/{id}/performance` |
 | POST | `/portfolio/nav/observations`, `/portfolio/holdings-scenario`, `/portfolio/sale-simulation` |
 
-Writes enforce loopback and browser-origin checks and use the current user scope.
+Development writes require loopback access. Hosted writes require owner
+authentication and browser writes require a matching origin.
 Preview and simulation POSTs are read-only. No broker-specific parser or personal
 portfolio import was run as part of this implementation.

@@ -75,7 +75,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(result["checks"]["historicalRisk"]["status"], "not_applicable")
         self.assertEqual(result["securities"], [])
 
-    def test_other_provider_and_future_prices_do_not_fill_yahoo_history(self):
+    def test_other_provider_and_future_prices_do_not_fill_alpaca_history(self):
         days = self.seed()
         with database_connection(self.path) as db:
             db.execute("DELETE FROM daily_bars WHERE session_date='2026-08-31'")
@@ -127,7 +127,7 @@ class ReadinessTests(unittest.TestCase):
         service = DashboardService(market_repository=MarketDataRepository(self.path, read_only=True))
         before = self.path.read_bytes()
         with patch.object(api_alpha, "_service", service), \
-             patch("quant.ingestion.YahooProvider.history", side_effect=AssertionError("provider")), \
+             patch("quant.ingestion.DailyProvider.history", side_effect=AssertionError("provider")), \
              patch("quant.market_store.initialize_database", side_effect=AssertionError("write")):
             status, body = request(server.app, path, query="period=1mo")
             self.assertEqual(status, 200, body)
