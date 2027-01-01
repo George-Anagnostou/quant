@@ -9,6 +9,7 @@
 - `uv run quant query ...` is the machine-readable `/api/alpha` client. It must not read SQLite, call providers, or recalculate financial results locally.
 - `uv run quant data status` queries stored coverage through the running API. Provider synchronization belongs to the background ingestion worker, not API read requests. Explicit POST requests can enqueue durable work.
 - `uv run --locked quant deploy --check` builds and validates a temporary release without changing services. `quant deploy` handles both fresh installs and upgrades; `_activate.py` is its isolated, standard-library-only sudo phase.
+- `quant update --check --json` compares the installed release with the default branch on `origin`. `quant update` fast-forwards the checkout and hands off to the target revision's deployment wizard.
 - No lint, formatter, or typecheck command is configured; do not claim those checks ran.
 
 ## Boundaries

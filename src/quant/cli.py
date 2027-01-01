@@ -32,13 +32,16 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     parser = _build_parser()
     args = parser.parse_args(arguments)
-    if args.command == "deploy":
-        from quant.deploy import deploy
-
+    if args.command in {"deploy", "update"}:
         try:
-            deploy(check=args.check, origin=args.origin, yes=args.yes)
+            if args.command == "update":
+                from quant.update import update
+                update(check=args.check, yes=args.yes, structured=args.json)
+            else:
+                from quant.deploy import deploy
+                deploy(check=args.check, origin=args.origin, yes=args.yes)
         except (ValueError, RuntimeError, OSError, EOFError) as error:
-            parser.exit(1, f"quant deploy: {error or 'terminal input required'}\n")
+            parser.exit(1, f"quant {args.command}: {error or 'terminal input required'}\n")
         except KeyboardInterrupt:
             parser.exit(130, "Deployment interrupted. Check quant.service before retrying.\n")
         return
@@ -84,6 +87,15 @@ def _build_parser() -> argparse.ArgumentParser:
     modes = deploy.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="test a temporary build without sudo, keys or service changes")
     modes.add_argument("--yes", action="store_true", help="noninteractive; requires existing inputs and noninteractive sudo")
+
+    update = commands.add_parser(
+        "update", help="fast-forward this checkout and upgrade the installed Linux service",
+        allow_abbrev=False,
+    )
+    modes = update.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="compare releases without installing or changing the checkout")
+    modes.add_argument("--yes", action="store_true", help="apply without prompts; requires noninteractive sudo")
+    update.add_argument("--json", action="store_true", help="machine-readable output with --check")
 
     serve = commands.add_parser(
         "serve", help="start the webpage, API, and background data synchronization"

@@ -326,7 +326,7 @@ def verify(config, origin, revision, fresh, tailscale=False):
     print("Private HTTPS readiness verified from this host.")
 
 
-def deploy(*, check=False, origin=None, yes=False):
+def require_checkout():
     if sys.platform != "linux" or os.geteuid() == 0:
         raise RuntimeError(
             "Run as a regular Linux user. The wizard invokes sudo when required."
@@ -343,6 +343,10 @@ def deploy(*, check=False, origin=None, yes=False):
         raise RuntimeError(
             "Run uv run --locked quant deploy from the root of your Quant checkout."
         )
+
+
+def deploy(*, check=False, origin=None, yes=False):
+    require_checkout()
     revision = run("git", "rev-parse", "--short=12", "HEAD", capture=True)
     if run("git", "status", "--porcelain", capture=True):
         if not check:
@@ -352,6 +356,11 @@ def deploy(*, check=False, origin=None, yes=False):
     cli = Path.home() / ".local/bin/quant"
     previous = _activate.CURRENT.resolve() if _activate.CURRENT.is_symlink() else None
     fresh = previous is None
+    expected = os.environ.pop("QUANT_UPDATE_EXPECTED", None)
+    if expected:
+        head = run("git", "rev-parse", "HEAD", capture=True)
+        if fresh or expected != f"{previous}:{head}":
+            raise RuntimeError("Installation or checkout changed during update. Run quant update again.")
     tailscale = False
     if origin is not None:
         origin = validate_origin(origin)
@@ -397,7 +406,7 @@ def deploy(*, check=False, origin=None, yes=False):
             print(
                 "Reuses existing credentials and data. Brief downtime during activation."
             )
-        if not yes and input("Proceed? [y/N] ").strip().lower() not in {"y", "yes"}:
+        if not (yes or expected) and input("Proceed? [y/N] ").strip().lower() not in {"y", "yes"}:
             print("Cancelled. No changes made.")
             return
 
