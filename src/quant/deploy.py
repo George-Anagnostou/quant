@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import zipapp
 
 from quant import _activate
+from quant.query_cli import load_client_config, render_status
 
 PYTHON = Path("/usr/bin/python3.14")
 LOCAL = "http://127.0.0.1:8001"
@@ -49,12 +50,17 @@ def validate_origin(value):
     if not re.fullmatch(r"https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]+)?", origin):
         raise ValueError("Use an HTTPS hostname with optional port and no path.")
     parsed = urlsplit(origin)
-    if parsed.port == 0 or any(
-        not label or label.startswith("-") or label.endswith("-")
-        for label in parsed.hostname.split(".")
+    if (
+        parsed.port == 0
+        or len(parsed.hostname) > 253
+        or any(
+            not label or len(label) > 63 or label.startswith("-") or label.endswith("-")
+            for label in parsed.hostname.split(".")
+        )
     ):
         raise ValueError("Invalid HTTPS hostname or port.")
-    return origin
+    port = "" if parsed.port in (None, 443) else f":{parsed.port}"
+    return f"https://{parsed.hostname}{port}"
 
 
 def ask_origin():
@@ -70,11 +76,16 @@ def ask_origin():
 def tailscale_origin():
     """Offer only an unused private listener on a connected tailnet."""
     node = json.loads(run("tailscale", "status", "--json", capture=True))
-    hostname = node.get("Self", {}).get("DNSName", "").rstrip(".")
+    if not isinstance(node, dict) or not isinstance(node.get("Self"), dict):
+        raise RuntimeError("Cannot determine Tailscale identity.")
+    hostname = node["Self"].get("DNSName") or ""
+    hostname = hostname.rstrip(".") if isinstance(hostname, str) else ""
     if node.get("BackendState") != "Running" or not hostname.endswith(".ts.net"):
         raise RuntimeError("Tailscale is not connected with a private DNS name.")
     routes = json.loads(run("tailscale", "serve", "status", "--json", capture=True))
-    if not isinstance(routes, dict):
+    if not isinstance(routes, dict) or any(
+        not isinstance(routes.get(field, {}), dict) for field in ("TCP", "Web", "AllowFunnel")
+    ):
         raise RuntimeError("Cannot confirm Tailscale Serve configuration.")
     port = TAILSCALE_PORT
     if (
@@ -122,23 +133,11 @@ def publish(origin):
 
 
 def settings(config):
-    values = []
-    for name in ("client.json", "remote.json"):
-        path = config / name
-        if not path.is_file() or path.stat().st_mode & 0o077:
-            raise RuntimeError(f"Expected a private operator file (0600): {path}")
-        values.append(json.loads(path.read_text()))
-    local, remote = values
-    if (
-        not all(isinstance(v, dict) for v in values)
-        or local.get("url") != LOCAL
-        or not isinstance(local.get("token"), str)
-        or not re.fullmatch(r"[-_A-Za-z0-9]{32,128}", local["token"])
-        or local["token"] != remote.get("token")
-        or not isinstance(remote.get("url"), str)
-    ):
+    local = load_client_config(config / "client.json")
+    remote = load_client_config(config / "remote.json")
+    if local.base_url != LOCAL + "/api/alpha" or local.token != remote.token:
         raise RuntimeError("Check the existing local and remote client configuration.")
-    return validate_origin(remote["url"])
+    return validate_origin(remote.base_url.removesuffix("/api/alpha"))
 
 
 def generate(stage, origin):
@@ -238,8 +237,7 @@ def preflight(stage, origin):
     for name in _activate.UNITS:
         unit = stage / name
         unit.write_text(
-            (Path("deploy") / name)
-            .read_text()
+            (stage / "deploy" / name).read_text()
             .replace("/opt/quant/current", str(stage / "runtime"))
         )
         units.append(unit)
@@ -267,7 +265,7 @@ ServerStatus(path).snapshot()
     )
 
 
-def verify(config, origin, fresh, tailscale=False):
+def verify(config, origin, revision, fresh, tailscale=False):
     client = _activate.CURRENT / "bin/quant"
     for _ in range(30):
         try:
@@ -287,8 +285,25 @@ def verify(config, origin, fresh, tailscale=False):
         raise RuntimeError(
             "Local readiness failed. Inspect journalctl -u quant.service."
         )
-    run("systemctl", "is-active", "quant.service", "quant-backup.timer", capture=True)
-    run(client, "status", QUANT_CLIENT_CONFIG=str(config / "client.json"))
+    for unit in ("quant.service", "quant-backup.timer"):
+        try:
+            run("systemctl", "is-active", unit, capture=True)
+        except RuntimeError as error:
+            raise RuntimeError(f"Check systemctl status {unit}.") from error
+
+    def status(filename):
+        response = json.loads(
+            run(client, "query", "status", capture=True, QUANT_CLIENT_CONFIG=str(config / filename))
+        )
+        data = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(data, dict) or data.get("revision") != revision:
+            raise RuntimeError(f"{filename} did not reach Quant {revision}.")
+        return data
+
+    data = status("client.json")
+    print(render_status(data))
+    if data["status"] == "degraded":
+        raise RuntimeError("Quant is degraded. Inspect journalctl -u quant.service.")
     print(
         f"Browser: {origin}/ · username quant · password file: {config / 'web-password'}"
     )
@@ -303,13 +318,7 @@ def verify(config, origin, fresh, tailscale=False):
     try:
         if tailscale:
             publish(origin)
-        run(
-            client,
-            "query",
-            "ready",
-            capture=True,
-            QUANT_CLIENT_CONFIG=str(config / "remote.json"),
-        )
+        status("remote.json")
     except (RuntimeError, OSError, ValueError) as error:
         raise RuntimeError(
             f"Local service ready; check private HTTPS proxy: {error}"
@@ -341,7 +350,8 @@ def deploy(*, check=False, origin=None, yes=False):
         revision += "-dirty"
     config = Path.home() / ".config/quant"
     cli = Path.home() / ".local/bin/quant"
-    fresh = not _activate.CURRENT.is_symlink()
+    previous = _activate.CURRENT.resolve() if _activate.CURRENT.is_symlink() else None
+    fresh = previous is None
     tailscale = False
     if origin is not None:
         origin = validate_origin(origin)
@@ -373,9 +383,9 @@ def deploy(*, check=False, origin=None, yes=False):
             if origin and origin != existing:
                 raise RuntimeError("Upgrades preserve the existing HTTPS origin.")
             origin = existing
-            if _activate.CURRENT.resolve().name == revision:
+            if previous.name == revision:
                 print(f"Quant {revision} is already installed. Checking readiness.")
-                verify(config, origin, False)
+                verify(config, origin, revision, False)
                 return
         action = "Install" if fresh else "Upgrade"
         print(f"{action} Quant {revision} at {origin} · systemd · {LOCAL}")
@@ -393,6 +403,11 @@ def deploy(*, check=False, origin=None, yes=False):
 
     with TemporaryDirectory(prefix="quant-deploy-") as folder:
         stage = Path(folder)
+        (stage / "deploy").mkdir()
+        for name in _activate.UNITS:
+            shutil.copyfile(Path("deploy") / name, stage / "deploy" / name)
+        helper = stage / "_activate.py"
+        shutil.copyfile("src/quant/_activate.py", helper)
         generate(stage, origin)
         print(f"Building and validating Quant {revision}…", flush=True)
         build(stage, revision)
@@ -434,10 +449,10 @@ def deploy(*, check=False, origin=None, yes=False):
             PYTHON,
             "-I",
             "-B",
-            Path("src/quant/_activate.py").resolve(),
+            helper,
             stage,
             revision,
-            "install" if fresh else "upgrade",
+            str(previous) if previous else "-",
             "batch" if yes else "interactive",
         )
         if fresh:
@@ -446,4 +461,4 @@ def deploy(*, check=False, origin=None, yes=False):
                 shutil.copyfile(stage / name, config / name)
                 (config / name).chmod(0o600)
             cli.symlink_to(_activate.CURRENT / "bin/quant")
-        verify(config, origin, fresh, tailscale)
+        verify(config, origin, revision, fresh, tailscale)

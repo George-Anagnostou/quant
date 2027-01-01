@@ -4,7 +4,7 @@ import socket
 import unittest
 from http.client import BadStatusLine, IncompleteRead
 from urllib.error import HTTPError, URLError
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from quant.api_client import (
     MAX_RESPONSE_BYTES,
@@ -52,6 +52,15 @@ def envelope(data: object | None = None) -> dict:
 
 
 class ApiClientTests(unittest.TestCase):
+    @patch("quant.api_client.build_opener")
+    def test_loopback_ignores_environment_proxy(self, opener):
+        with patch.dict("os.environ", {"http_proxy": "http://proxy.test:3128"}):
+            for host in ("127.0.0.1", "[::1]"):
+                ApiClient(ClientConfig(f"http://{host}:8001", token="test"))
+                self.assertEqual(opener.call_args.args[0].proxies, {})
+            ApiClient(ClientConfig("https://quant.test"))
+            self.assertEqual(opener.call_args.args[0].proxies["http"], "http://proxy.test:3128")
+
     def test_rejects_ambiguous_or_non_finite_json(self) -> None:
         for raw_data in (b"NaN", b"Infinity", b"-Infinity", b"1e999", b'{"x":1,"x":2}'):
             with self.subTest(raw_data=raw_data):

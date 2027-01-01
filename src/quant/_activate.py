@@ -50,7 +50,13 @@ def credential(name, stage, interactive):
             print("A non-empty Alpaca credential is required.")
 
 
-def validate_host(fresh, target):
+def validate_host(fresh, target, previous):
+    tools = ["install", "chmod", "systemctl", "systemd-run"]
+    if fresh:
+        tools.append("useradd")
+    for tool in tools:
+        if not shutil.which(tool):
+            raise RuntimeError(f"Missing system command: {tool}")
     if fresh:
         for path in (
             ROOT,
@@ -70,7 +76,12 @@ def validate_host(fresh, target):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 8001))
     else:
-        if not CURRENT.is_symlink() or os.path.lexists(target):
+        if (
+            not CURRENT.is_symlink()
+            or CURRENT.resolve(strict=True) != previous
+            or previous.parent != ROOT / "releases"
+            or os.path.lexists(target)
+        ):
             raise RuntimeError(
                 "Unexpected release layout. Inspect /opt/quant before retrying."
             )
@@ -127,9 +138,10 @@ def probe(candidate, credentials, fresh):
     )
 
 
-def activate(stage, revision, fresh, interactive):
+def activate(stage, revision, previous, interactive):
+    fresh = previous is None
     target = ROOT / "releases" / revision
-    validate_host(fresh, target)
+    validate_host(fresh, target, previous)
     with (
         TemporaryDirectory(dir="/run", prefix="quant-keys-") as private,
         TemporaryDirectory(dir="/opt", prefix=".quant-stage-") as folder,
@@ -202,7 +214,7 @@ def activate(stage, revision, fresh, interactive):
             link.symlink_to(Path("releases") / revision)
             link.replace(CURRENT)
             for name in UNITS:
-                run("install", "-m", "0644", Path("deploy") / name, SYSTEM / name)
+                run("install", "-m", "0644", stage / "deploy" / name, SYSTEM / name)
             run("systemctl", "daemon-reload")
             run("systemctl", "enable", "--now", "quant.service", "quant-backup.timer")
             if fresh:
@@ -219,10 +231,10 @@ def activate(stage, revision, fresh, interactive):
 def main():
     if os.geteuid() != 0 or len(sys.argv) != 5:
         raise RuntimeError("Use quant deploy as a regular user.")
-    stage, revision, action, mode = sys.argv[1:]
+    stage, revision, previous, mode = sys.argv[1:]
     if (
         not re.fullmatch("[a-f0-9]{12}", revision)
-        or action not in {"install", "upgrade"}
+        or (previous != "-" and not Path(previous).is_absolute())
         or mode not in {"batch", "interactive"}
         or not Path(stage).is_absolute()
     ):
@@ -230,10 +242,10 @@ def main():
     os.environ.clear()
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     os.umask(0o077)
-    os.chdir(Path(__file__).resolve().parents[2])
+    os.chdir("/")
     with open("/run/quant-deploy.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        activate(Path(stage), revision, action == "install", mode == "interactive")
+        activate(Path(stage), revision, None if previous == "-" else Path(previous), mode == "interactive")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -94,7 +94,9 @@ class ClientConfig:
 class ApiClient:
     def __init__(self, config: ClientConfig, opener=None) -> None:
         self.config = config
-        self._opener = opener or build_opener(_NoRedirect())
+        # Keep loopback bearer credentials off any system-configured HTTP proxy.
+        local = urlsplit(config.base_url).hostname in {"127.0.0.1", "::1"}
+        self._opener = opener or build_opener(ProxyHandler({} if local else None), _NoRedirect())
 
     def request(
         self,
