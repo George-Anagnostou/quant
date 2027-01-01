@@ -20,6 +20,7 @@ class WizardTests(TestCase):
             )
 
     def test_origin_rejects_unsafe_inputs_and_reprompts(self):
+        self.assertEqual(deploy.validate_origin("https://Quant.TEST:443/"), "https://quant.test")
         for url in (
             "http://quant.test",
             "https://user@host",
@@ -46,8 +47,39 @@ class WizardTests(TestCase):
                 (stage / "api-token").read_text(), (stage / "web-password").read_text()
             )
             (stage / "remote.json").chmod(0o644)
-            with self.assertRaisesRegex(RuntimeError, "private operator"):
+            with self.assertRaisesRegex(ValueError, "0600"):
                 deploy.settings(stage)
+
+    def test_verification_requires_both_units(self):
+        def run(*args, **kwargs):
+            if args == ("systemctl", "is-active", "quant-backup.timer"):
+                raise RuntimeError("inactive timer")
+            if args[0] == "systemctl":
+                self.assertEqual(args, ("systemctl", "is-active", "quant.service"))
+
+        with patch.object(deploy, "run", side_effect=run), self.assertRaisesRegex(RuntimeError, "quant-backup.timer"):
+            deploy.verify(Path("config"), "https://quant.test", "new", False)
+
+    def test_verification_rejects_stale_local_or_remote_server(self):
+        for stale in ("client.json", "remote.json"):
+            def run(*args, **kwargs):
+                if args[-1] == "status":
+                    revision = "old" if kwargs["QUANT_CLIENT_CONFIG"].endswith(stale) else "new"
+                    return json.dumps({"data": {"revision": revision, "status": "ok"}})
+            with self.subTest(stale=stale), patch.object(deploy, "run", side_effect=run), \
+                    patch.object(deploy, "render_status", return_value="ok"), \
+                    self.assertRaisesRegex(RuntimeError, "did not reach"):
+                deploy.verify(Path("config"), "https://quant.test", "new", False)
+
+    def test_upgrade_refuses_changed_release_under_lock(self):
+        with TemporaryDirectory() as tmp, patch.object(_activate, "ROOT", Path(tmp)), \
+                patch.object(_activate, "CURRENT", Path(tmp) / "current"), \
+                patch.object(_activate.shutil, "which", return_value="/bin/tool"):
+            releases = Path(tmp) / "releases"
+            (releases / "other").mkdir(parents=True)
+            _activate.CURRENT.symlink_to(releases / "other")
+            with self.assertRaisesRegex(RuntimeError, "layout"):
+                _activate.validate_host(False, releases / "new", releases / "old")
 
     def test_install_then_rerun_reuses_existing_release(self):
         with TemporaryDirectory() as tmp:
@@ -81,7 +113,11 @@ class WizardTests(TestCase):
                 if args[0] == "git":
                     return revision if args[1] == "rev-parse" else ""
                 self.assertEqual(args[:2], ("sudo", "-n"))
-                self.assertEqual(args[-2:], ("install", "batch"))
+                self.assertEqual(args[-2:], ("-", "batch"))
+                stage = args[-4]
+                self.assertEqual(args[-5], stage / "_activate.py")
+                for name in _activate.UNITS:
+                    self.assertEqual((stage / "deploy" / name).read_bytes(), (Path("deploy") / name).read_bytes())
                 root.mkdir()
                 (root / revision).mkdir()
                 current.symlink_to(root / revision)
@@ -111,6 +147,10 @@ class WizardTests(TestCase):
         node = json.dumps(
             {"BackendState": "Running", "Self": {"DNSName": "host.test.ts.net."}}
         )
+        for malformed in (["null"], ['{"Self":null}'], [node, '{"TCP":null}']):
+            run.side_effect = malformed
+            with self.assertRaises(RuntimeError):
+                deploy.publish("https://host.test.ts.net:8444")
         for existing in (
             {"TCP": {"8444": {}}},
             {"Web": {"host.test.ts.net:8444": {}}},
@@ -191,12 +231,12 @@ class ActivationTests(TestCase):
             patch("quant._activate.probe", side_effect=RuntimeError("bad key")),
             self.assertRaisesRegex(RuntimeError, "bad key"),
         ):
-            _activate.activate(self.stage, self.revision, False, False)
+            _activate.activate(self.stage, self.revision, Path("old"), False)
         self.assertEqual([cmd[0] for cmd in self.calls], ["chmod"])
         self.assertFalse(_activate.ROOT.exists())
 
     def test_fresh_install(self):
-        _activate.activate(self.stage, self.revision, True, False)
+        _activate.activate(self.stage, self.revision, None, False)
         self.assertEqual(_activate.CURRENT.resolve().name, self.revision)
         self.assertTrue(any(cmd[0] == "useradd" for cmd in self.calls))
         self.assertIn("DynamicUser=yes", self.calls[1])
@@ -206,7 +246,7 @@ class ActivationTests(TestCase):
         old = _activate.ROOT / "releases/old"
         old.mkdir(parents=True)
         _activate.CURRENT.symlink_to(old)
-        _activate.activate(self.stage, self.revision, False, False)
+        _activate.activate(self.stage, self.revision, old, False)
         self.assertTrue(old.exists())
         self.assertEqual(_activate.CURRENT.resolve().name, self.revision)
         self.assertIn("User=quant", self.calls[1])

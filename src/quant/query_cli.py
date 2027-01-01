@@ -274,6 +274,10 @@ def client_config(url, timeout):
     path = Path(filename) if filename else Path.home() / ".config/quant/client.json"
     if not filename and not path.exists():
         return ClientConfig(DEFAULT_BASE_URL, timeout)
+    return load_client_config(path, timeout)
+
+
+def load_client_config(path, timeout=30):
     try:
         if path.stat().st_mode & 0o077:
             raise CliUsageError("Client credentials require mode 0600")
