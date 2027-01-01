@@ -32,6 +32,16 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     parser = _build_parser()
     args = parser.parse_args(arguments)
+    if args.command == "deploy":
+        from quant.deploy import deploy
+
+        try:
+            deploy(check=args.check, origin=args.origin, yes=args.yes)
+        except (ValueError, RuntimeError, OSError, EOFError) as error:
+            parser.exit(1, f"quant deploy: {error or 'terminal input required'}\n")
+        except KeyboardInterrupt:
+            parser.exit(130, "Deployment interrupted. Check quant.service before retrying.\n")
+        return
     if args.command == "data" and args.data_command == "backup":
         import json
         from quant.database import backup_database
@@ -66,6 +76,14 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Quant web server, financial API, and API client",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+
+    deploy = commands.add_parser(
+        "deploy", help="install or upgrade the authenticated Linux service from this checkout"
+    )
+    deploy.add_argument("--origin", help="private HTTPS origin for a new installation")
+    modes = deploy.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="test a temporary build without sudo, keys or service changes")
+    modes.add_argument("--yes", action="store_true", help="noninteractive; requires existing inputs and noninteractive sudo")
 
     serve = commands.add_parser(
         "serve", help="start the webpage, API, and background data synchronization"

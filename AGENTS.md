@@ -8,6 +8,7 @@
 - `uv run quant serve` starts a background ingestion worker and serves the webpage and API at `http://127.0.0.1:8001`; add `--no-sync` for tests or offline use and `--database PATH` for an isolated database.
 - `uv run quant query ...` is the machine-readable `/api/alpha` client. It must not read SQLite, call providers, or recalculate financial results locally.
 - `uv run quant data status` queries stored coverage through the running API. Provider synchronization belongs to the background ingestion worker, not API read requests. Explicit POST requests can enqueue durable work.
+- `uv run --locked quant deploy --check` builds and validates a temporary release without changing services. `quant deploy` handles both fresh installs and upgrades; `_activate.py` is its isolated, standard-library-only sudo phase.
 - No lint, formatter, or typecheck command is configured; do not claim those checks ran.
 
 ## Boundaries

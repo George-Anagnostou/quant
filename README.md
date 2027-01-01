@@ -29,8 +29,16 @@ paper account in your environment, then run `uv run --locked quant serve`.
 The initial download continues in the background. Never publish this
 unauthenticated development listener or share its database with a running service.
 
-For a dedicated **Linux server** with authentication, replace the example
-origin with your private HTTPS address and run `bash deploy/setup.sh https://quant.example.org`.
+For a dedicated **Linux server** with authentication, run the deployment wizard
+from the checkout as a regular user:
+
+```sh
+uv run --locked quant deploy
+```
+
+The same command installs or upgrades Quant. It reuses stored keys, prompts
+privately for missing Alpaca paper credentials, and offers Tailscale Serve
+when available. Use `quant deploy --check` to validate a build without sudo.
 See [installation requirements](docs/VPS_DEPLOYMENT.md), [upgrades](docs/UPGRADE.md)
 and [status checks](docs/STATUS.md).
 

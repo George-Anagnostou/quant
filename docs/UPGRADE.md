@@ -4,12 +4,17 @@ Upgrade the existing system service from a clean checkout:
 
 ```sh
 cd /path/to/quant
-bash deploy/upgrade.sh --check
-bash deploy/upgrade.sh
+uv run --locked quant deploy --check
+uv run --locked quant deploy
 ```
 
-The check builds the release and verifies units offline with respect to Alpaca.
-The upgrade prompts for sudo and, on first use, two Alpaca **paper account**
+The wizard detects `/opt/quant/current` and preserves the HTTPS origin, proxy
+routes, operator credentials, provider keys and database. Running it again on
+the installed revision only checks readiness. Use the checkout's CLI via `uv`
+so upgrades run the new wizard even when the installed CLI is older.
+
+The check builds the release and verifies units without contacting Alpaca.
+The upgrade prompts for confirmation, sudo and any missing Alpaca **paper account**
 credentials. Enter these only in the local terminal. The installer runs a
 historical SIP probe as `quant` before stopping the existing service. A bad
 key, missing entitlement or missing latest SPY session blocks activation.

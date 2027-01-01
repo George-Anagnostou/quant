@@ -39,11 +39,11 @@ For rotation replace both root-only files and verify the API before restarting.
 Restrict outbound traffic at the host or network boundary as needed; the
 service unit limits socket binds but does not enforce a destination allowlist.
 
-## Fresh installation
+## Deploy from a fork
 
-Use a Linux systemd host with `/usr/bin/python3.14`, Git, uv, curl, GNU
-coreutils, `ss`, sudo and a private HTTPS proxy. Use a clean checkout as an
-ordinary user. The build downloads and verifies two pinned chart scripts.
+Use a Linux systemd host with `/usr/bin/python3.14`, Git, uv, curl, diff,
+GNU coreutils and sudo. Use a clean checkout as an ordinary user, with
+loopback port 8001 available. The build downloads and verifies two pinned chart scripts.
 See [upgrades](UPGRADE.md) for an existing instance.
 
 First check the build, service definitions, credential format and a temporary
@@ -51,23 +51,42 @@ SQLite database. This command requires no provider credentials or sudo, and
 does not start a service or check the proxy:
 
 ```sh
-bash deploy/setup.sh --check
+uv run --locked quant deploy --check
 ```
 
-Replace the example with your private HTTPS hostname and optional port.
-The installer prompts for sudo and Alpaca paper credentials. It probes
-historical SIP access with a transient systemd user before creating the
-permanent account. It refuses to replace existing installations or client files.
+Start the wizard at the root of your checkout:
 
 ```sh
-bash deploy/setup.sh https://quant.example.org
+uv run --locked quant deploy
 ~/.local/bin/quant status
 ```
+
+1. On a new installation, select private Tailscale Serve if offered or enter
+   your HTTPS origin, e.g. `https://quant.example.org`. To use your own proxy
+   directly, specify `--origin https://quant.example.org`.
+2. Review the target and confirm. The wizard builds as your user, then invokes
+   sudo for the system changes. It refuses to overwrite conflicting installs.
+3. Provide any missing Alpaca paper credentials at the hidden prompts.
+   `/etc/quant` credentials take precedence over the environment variables
+   `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY`. The wizard checks historical
+   SIP access in a temporary systemd service before creating the permanent
+   `quant` account or interrupting a running instance.
+4. The wizard enables the service, installs the CLI at `~/.local/bin/quant`,
+   and verifies local readiness. Put `~/.local/bin` on your PATH if needed.
+   Add `--yes` for unattended deployment with noninteractive sudo and all
+   missing credentials supplied through the environment. A new unattended
+   install also requires `--origin` and never configures a proxy.
+
+Tailscale is optional. The wizard offers it only on a connected host with
+an unused Serve port 8444. If selected, it publishes the loopback server
+privately after local readiness, then checks HTTPS from the server. Grant
+TCP 8444 to the intended clients in your tailnet policy and test from a
+second device. The wizard never edits access rules or enables Funnel.
 
 The installer generates independent owner credentials. The operator's
 `~/.config/quant/` contains `web-password` (browser username `quant`),
 `client.json` (loopback) and `remote.json` (HTTPS). Keep them private.
-The server starts automatically. Configure the private HTTPS proxy separately
+If you chose your own proxy, configure it separately
 to forward `/` to `http://127.0.0.1:8001` and verify the remote path:
 
 ```sh
