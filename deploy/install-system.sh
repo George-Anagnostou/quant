@@ -14,15 +14,20 @@ for path in /opt/quant /var/lib/quant /var/lib/quant-backup /etc/quant \
 done
 if getent passwd quant || getent group quant; then exit 1; fi
 [[ -z $(ss -H -ltn 'sport = :8001') ]]
+# Probe from a root-owned staging directory using a transient service account.
+# A mistyped provider key must not leave an installation that blocks a retry.
+candidate=$(mktemp -d /opt/.quant-stage.XXXXXXXX)
+trap 'rm -rf -- "$candidate"' EXIT
+chmod 0755 "$candidate"
+cp -R --no-dereference "$stage/runtime" "$candidate/runtime"
+chmod -R u=rwX,go=rX "$candidate/runtime"
+source ./alpaca.sh
+configure_alpaca "$candidate/runtime" fresh
+install -m 0600 "$stage"/{server.env,api-token,web-password} /etc/quant/
 useradd --system --user-group --home-dir /var/lib/quant --shell /usr/sbin/nologin quant
 install -d -m 0755 /opt/quant /opt/quant/releases
-cp -R --no-dereference "$stage/runtime" "/opt/quant/releases/$release"
-chmod -R u=rwX,go=rX "/opt/quant/releases/$release"
+mv "$candidate/runtime" "/opt/quant/releases/$release"
 ln -s "releases/$release" /opt/quant/current
-install -d -m 0700 /etc/quant
-source ./alpaca.sh
-configure_alpaca /opt/quant/current
-install -m 0600 "$stage"/{server.env,api-token,web-password} /etc/quant/
 install -d -o quant -g quant -m 0700 /var/lib/quant
 install -o quant -g quant -m 0600 "$stage/quant.db" /var/lib/quant/quant.db
 install -m 0644 quant.service quant-backup.service quant-backup.timer /etc/systemd/system/

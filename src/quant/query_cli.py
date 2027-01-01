@@ -38,14 +38,19 @@ class JsonArgumentParser(argparse.ArgumentParser):
         raise CliUsageError(message)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None, *, human_status=False) -> None:
     try:
-        parser = _build_parser()
+        parser = _build_parser(human_status=human_status)
         args = parser.parse_args(argv)
         _validate_args(args)
         config = client_config(args.base_url, args.timeout)
         result = args.handler(ApiClient(config), args)
-        _write_json(result, pretty=args.pretty, stream=sys.stdout)
+        if human_status and not args.json:
+            print(render_status(result["data"]))
+        else:
+            _write_json(result, pretty=args.pretty, stream=sys.stdout)
+        if human_status and result["data"]["status"] == "degraded":
+            raise SystemExit(1)
     except CliUsageError as error:
         _exit_error(2, "invalid_usage", str(error))
     except ValueError as error:
@@ -77,9 +82,35 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(0)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def render_status(data):
+    worker = data["worker"]
+    age = worker["heartbeatAgeSeconds"]
+    lines = [
+        f"Quant {data['version']} ({data['revision']})  {data['status'].upper()}  uptime {data['uptimeSeconds']}s",
+        f"Database: {data['database']} (schema {data['schemaVersion']})",
+        f"Worker: {worker['status']}" + (f" · heartbeat {age}s ago" if age is not None else "")
+        + f" · {data['queuedRequests']} queued",
+    ]
+    if run := data["lastRun"]:
+        jobs = run["jobs"]
+        lines.append(f"Last run: {run['status']} · {jobs.get('complete', 0)}/{sum(jobs.values())} complete"
+                     f" · {jobs.get('failed', 0)} failed")
+    for name, label in (("equity_daily", "Equities"), ("crypto_daily", "Crypto")):
+        feed = data["feeds"][name]
+        detail = f" · expected {feed['expectedSession']}"
+        if feed["checkedSession"]:
+            detail += f" · checked {feed['checkedSession']}"
+        if feed["trackedSymbols"] is not None:
+            detail += f" · {feed['trackedSymbols']} tracked · {feed['staleSymbols']} stale"
+        lines.append(f"{label}: {feed['status']}{detail}")
+    issues = data["openIssues"]
+    lines.append(f"Open issues: {sum(issues.values())}" + (" · quant query gaps" if issues else ""))
+    return "\n".join(lines)
+
+
+def _build_parser(*, human_status=False) -> argparse.ArgumentParser:
     parser = JsonArgumentParser(
-        prog="quant query",
+        prog="quant" if human_status else "quant query",
         description="Machine-readable client for the Quant alpha API",
     )
     _add_global_options(parser)
@@ -93,9 +124,16 @@ def _build_parser() -> argparse.ArgumentParser:
     health = command("health", help="check API liveness")
     health.set_defaults(handler=lambda client, _: client.request("GET", "health"))
 
-    status = command("status", help="inspect stored market-data coverage")
-    status.add_argument("symbols", nargs="*", metavar="SYMBOL", type=_symbol)
-    status.set_defaults(handler=_status)
+    ready = command("ready", help="check that the server can read its database")
+    ready.set_defaults(handler=lambda client, _: client.request("GET", "ready"))
+    status = command("status", help="inspect service and ingestion status")
+    if human_status:
+        status.add_argument("--json", action="store_true", help="emit the API response as JSON")
+    status.set_defaults(handler=lambda client, _: client.request("GET", "status"))
+
+    coverage = command("coverage", help="inspect stored market-data coverage")
+    coverage.add_argument("symbols", nargs="*", metavar="SYMBOL", type=_symbol)
+    coverage.set_defaults(handler=_coverage)
 
     search = command("search", help="search stored securities")
     search.add_argument("query", type=_search_query)
@@ -324,7 +362,7 @@ def _bounded_int(minimum: int, maximum: int, label: str):
 
 def _validate_args(args: argparse.Namespace) -> None:
     symbols = getattr(args, "symbols", [])
-    maximum = {"status": 100, "quotes": 20, "risk": 20, "screener": 100}.get(
+    maximum = {"coverage": 100, "quotes": 20, "risk": 20, "screener": 100}.get(
         args.command
     )
     if maximum is not None and len(dict.fromkeys(symbols)) > maximum:
@@ -341,7 +379,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise CliUsageError(f"{args.command} requires a non-benchmark symbol")
 
 
-def _status(client: ApiClient, args: argparse.Namespace):
+def _coverage(client: ApiClient, args: argparse.Namespace):
     return client.request(
         "GET",
         "data/status",

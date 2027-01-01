@@ -20,11 +20,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     if arguments[:1] == ["query"]:
         query_main(arguments[1:])
         return
+    if arguments[:1] == ["status"]:
+        query_main(arguments, human_status=True)
+        return
     if arguments[:1] == ["portfolio"]:
         query_main(["holdings", *arguments[1:]])
         return
     if arguments[:2] == ["data", "status"]:
-        query_main(["status", *arguments[2:]])
+        query_main(["coverage", *arguments[2:]])
         return
 
     parser = _build_parser()
@@ -89,6 +92,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     query = commands.add_parser("query", help="query the running API")
+    commands.add_parser("status", help="inspect this server and its feeds (use --json for scripts)")
     query.add_argument("arguments", nargs=argparse.REMAINDER)
     portfolio = commands.add_parser("portfolio", help="inspect, preview, and update portfolio lots through the API")
     portfolio.add_argument("arguments", nargs=argparse.REMAINDER)

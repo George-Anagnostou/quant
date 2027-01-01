@@ -19,6 +19,7 @@ from quant.market_store import provider_label
 from quant.dashboard.services import DashboardService
 from quant.calendars import EASTERN, freshness
 from quant.crypto_assets import CRYPTO_CALENDAR
+from quant.status import check_ready
 
 
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9^][A-Z0-9.^=_-]{0,31}$")
@@ -477,6 +478,19 @@ async def validation_error_handler(
 @router.get("/health", response_model=ApiEnvelope[HealthData])
 def health_alpha() -> ApiEnvelope[HealthData]:
     return _envelope({"status": "ok"})
+
+
+@router.get("/ready", response_model=ApiEnvelope[HealthData])
+def ready_alpha(service: Service):
+    """Check storage independently of provider availability and background work."""
+    check_ready(service.market_repository.path)
+    return _envelope({"status": "ok"})
+
+
+@router.get("/status", response_model=ApiEnvelope[dict[str, Any]])
+def status_alpha(service: Service):
+    """Inspect the running instance, ingestion progress and most recent feed checks."""
+    return _envelope(service.status.snapshot())
 
 
 @router.get(

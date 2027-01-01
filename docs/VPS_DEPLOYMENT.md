@@ -41,26 +41,41 @@ service unit limits socket binds but does not enforce a destination allowlist.
 
 ## Fresh installation
 
-Use systemd, `/usr/bin/python3.14`, uv, curl and GNU coreutils. Build on the
-target OS from a clean checkout. The build downloads and verifies two pinned
-chart scripts for local serving. See [upgrades](UPGRADE.md) for existing hosts.
+Use a Linux systemd host with `/usr/bin/python3.14`, Git, uv, curl, GNU
+coreutils, `ss`, sudo and a private HTTPS proxy. Use a clean checkout as an
+ordinary user. The build downloads and verifies two pinned chart scripts.
+See [upgrades](UPGRADE.md) for an existing instance.
+
+First check the build, service definitions, credential format and a temporary
+SQLite database. This command requires no provider credentials or sudo, and
+does not start a service or check the proxy:
 
 ```sh
-umask 077
-stage=$(mktemp -d)
-bash deploy/build.sh "$stage/runtime"
-printf 'QUANT_ORIGIN=https://quant.example.org\n' > "$stage/server.env"
-python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$stage/api-token"
-python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$stage/web-password"
-"$stage/runtime/bin/python" -I -B -c 'import sys; from pathlib import Path; from quant.database import initialize_database; initialize_database(Path(sys.argv[1]))' "$stage/quant.db"
-sudo bash deploy/install-system.sh "$stage" "$(git rev-parse --short=12 HEAD)"
+bash deploy/setup.sh --check
 ```
 
-Replace the example origin first. Securely store credentials and remove the
-private stage after verification. For upgrades configure the operator's
-`~/.config/quant/client.json` with the loopback URL `http://127.0.0.1:8001`
-and `~/.config/quant/remote.json` with the HTTPS origin, both mode 0600,
-using the same API token. Root owns `/opt/quant/releases` and
+Replace the example with your private HTTPS hostname and optional port.
+The installer prompts for sudo and Alpaca paper credentials. It probes
+historical SIP access with a transient systemd user before creating the
+permanent account. It refuses to replace existing installations or client files.
+
+```sh
+bash deploy/setup.sh https://quant.example.org
+~/.local/bin/quant status
+```
+
+The installer generates independent owner credentials. The operator's
+`~/.config/quant/` contains `web-password` (browser username `quant`),
+`client.json` (loopback) and `remote.json` (HTTPS). Keep them private.
+The server starts automatically. Configure the private HTTPS proxy separately
+to forward `/` to `http://127.0.0.1:8001` and verify the remote path:
+
+```sh
+QUANT_CLIENT_CONFIG="$HOME/.config/quant/remote.json" ~/.local/bin/quant status
+```
+
+See [status checks](STATUS.md) for command and HTTP semantics.
+Root owns `/opt/quant/releases` and
 `/opt/quant/current`. Preserve `/var/lib/quant/quant.db` and adjacent frozen
 artifacts. Verified online SQLite backups run daily at 05:00 UTC under
 `/var/lib/quant-backup`. They share the service UID and disk. Arrange separate

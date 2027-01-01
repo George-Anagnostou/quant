@@ -19,7 +19,7 @@ class CliTests(unittest.TestCase):
     def test_data_status_uses_the_same_api_client(self, query_main) -> None:
         main(["data", "status", "AAPL", "MSFT"])
 
-        query_main.assert_called_once_with(["status", "AAPL", "MSFT"])
+        query_main.assert_called_once_with(["coverage", "AAPL", "MSFT"])
 
     @patch("quant.cli.run_server")
     def test_serve_enables_startup_sync_by_default(self, run_server) -> None:

@@ -50,10 +50,10 @@ async def lifespan(app):
     app.state.auth = configuration()
     path = Path(os.environ["QUANT_DATABASE"])
     initialize_database(path)
-    server.configure(path)
     worker = IngestionWorker(
         path, backup=False, benchmarks=("SPY", "QQQ", "DIA", "IWM")
     )
+    server.configure(path, worker)
     worker.start()
     try:
         yield

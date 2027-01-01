@@ -34,11 +34,12 @@ sudo /bin/bash "$PWD/deploy/activate.sh" "$stage/runtime" "$release"
 trap 'echo "Release installed but verification failed. Inspect journalctl -u quant.service." >&2' ERR
 client=/opt/quant/current/bin/quant
 for _ in {1..30}; do
-    if "$client" query health >/dev/null 2>&1; then break; fi
+    if "$client" query ready >/dev/null 2>&1; then break; fi
     sleep 1
 done
-"$client" query health
+"$client" query ready
+"$client" status
 "$client" query request capabilities >/dev/null
-QUANT_CLIENT_CONFIG="$HOME/.config/quant/remote.json" "$client" query health
+QUANT_CLIENT_CONFIG="$HOME/.config/quant/remote.json" "$client" query ready
 systemctl is-active quant.service quant-backup.timer
 echo "Quant $release verified locally and over HTTPS."

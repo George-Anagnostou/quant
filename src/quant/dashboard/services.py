@@ -6,6 +6,7 @@ from datetime import date, datetime
 import polars as pl
 
 from quant.market_store import provider_label
+from quant.status import ServerStatus
 from quant.analysis import summarize_allocation, summarize_portfolio
 from quant.database import is_database_initialized
 from quant.market_analysis import (
@@ -33,6 +34,7 @@ class DashboardService:
         research_service: CachedResearchService | None = None,
         *,
         read_only: bool = False,
+        worker=None,
     ) -> None:
         self.repository = repository or UserDataRepository(read_only=read_only)
         self.market_repository = market_repository or MarketDataRepository(
@@ -41,6 +43,7 @@ class DashboardService:
         self.research_service = research_service or CachedResearchService(
             YahooResearchProvider()
         )
+        self.status = ServerStatus(self.market_repository.path, worker)
 
     def market_database_ready(self) -> bool:
         return is_database_initialized(self.market_repository.path)

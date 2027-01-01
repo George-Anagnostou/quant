@@ -283,9 +283,9 @@ def run(
     import uvicorn
 
     logging.basicConfig(level=logging.INFO)
-    configure(database)
     initialize_database(database)
     worker = IngestionWorker(database, horizon=horizon, batch_size=batch_size) if sync_enabled else None
+    configure(database, worker)
     if worker:
         worker.start()
     try:
@@ -295,14 +295,10 @@ def run(
             worker.stop()
 
 
-def configure(database: Path) -> None:
+def configure(database: Path, worker=None) -> None:
     global _dashboard_service
     _dashboard_service = DashboardService(
-        UserDataRepository(database, read_only=True), MarketDataRepository(database, read_only=True)
+        UserDataRepository(database, read_only=True), MarketDataRepository(database, read_only=True),
+        worker=worker,
     )
-    configure_alpha_service(
-        DashboardService(
-            UserDataRepository(database, read_only=True),
-            MarketDataRepository(database, read_only=True),
-        )
-    )
+    configure_alpha_service(_dashboard_service)

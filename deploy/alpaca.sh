@@ -16,11 +16,14 @@ configure_alpaca() (
             unset value
         fi
     done
-    systemd-run --quiet --wait --pipe --collect -p User=quant -p ProtectHome=yes \
+    local identity=User=quant
+    if [[ ${2:-} == fresh ]]; then identity=DynamicUser=yes; fi
+    systemd-run --quiet --wait --pipe --collect -p "$identity" -p ProtectHome=yes \
         -p ProtectSystem=strict -p NoNewPrivileges=yes \
         -p "LoadCredential=APCA_API_KEY_ID:$secrets/APCA_API_KEY_ID" \
         -p "LoadCredential=APCA_API_SECRET_KEY:$secrets/APCA_API_SECRET_KEY" \
         "$1/bin/python" -I -B -m quant.alpaca
+    install -d -m 0700 /etc/quant
     install -m 0600 "$secrets"/APCA_API_* /etc/quant/
     rm -rf -- "$secrets"
     trap - EXIT

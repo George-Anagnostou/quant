@@ -27,13 +27,14 @@ and API token now both authorize owner writes. Rotate any shared credentials
 before upgrading. See [deployment details](VPS_DEPLOYMENT.md).
 
 ```sh
-quant query health
+quant status
+quant query ready
 quant query request capabilities
 quant data status SPY AAPL BTC-USD
 quant query quotes SPY AAPL
 ```
 
-Health checks HTTP liveness. Allow time for the first backfill before checking
+[Status](STATUS.md) includes ingestion progress. Allow time for the first backfill before checking
 quotes. Look for `alpaca` on SPY and AAPL and `yahoo` on BTC-USD.
 
 To install the Python 3.10+ standard-library query client remotely, replace
@@ -46,5 +47,5 @@ scp operator@host:/opt/quant/current/bin/quant-client ~/.local/bin/quant
 scp operator@host:.config/quant/remote.json ~/.config/quant/client.json
 chmod 700 ~/.local/bin/quant
 chmod 600 ~/.config/quant/client.json
-~/.local/bin/quant query health
+~/.local/bin/quant status
 ```

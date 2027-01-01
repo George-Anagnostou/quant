@@ -17,6 +17,9 @@ chmod 755 "$target/bin/quant"
 "$target/bin/python" -I -B -c 'import quant.dashboard.hosted, quant.cli'
 "$target/bin/python" -I -B -m quant.cli query --help | grep 'health' >/dev/null
 diff -qr --exclude=__pycache__ src/quant "$target/lib/python3.14/site-packages/quant"
+revision=$(git rev-parse --short=12 HEAD)
+if [[ -n $(git status --porcelain --untracked-files=no) ]]; then revision+=-dirty; fi
+echo "$revision" > "$target/lib/python3.14/site-packages/quant/REVISION"
 
 # Serve pinned chart dependencies locally under the dashboard's CSP.
 static="$target/lib/python3.14/site-packages/quant/dashboard/static"
@@ -38,8 +41,11 @@ cp src/quant/{__init__,api_client,query_cli}.py "$client/quant/"
 cat > "$client/__main__.py" <<'PY'
 import sys
 from quant.query_cli import main
-if sys.argv[1:2] != ["query"]:
-    sys.exit("Usage: quant query --help")
-main(sys.argv[2:])
+if sys.argv[1:2] == ["status"]:
+    main(sys.argv[1:], human_status=True)
+elif sys.argv[1:2] == ["query"]:
+    main(sys.argv[2:])
+else:
+    sys.exit("Usage: quant status [--json] | quant query --help")
 PY
 python3 -m zipapp "$client" -p '/usr/bin/env python3' -o "$target/bin/quant-client"

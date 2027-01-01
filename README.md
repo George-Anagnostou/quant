@@ -5,10 +5,34 @@ market and portfolio data, Polars performs financial calculations, and FastAPI
 provides one contract shared by the CLI and dashboard. Agents investigate and
 interpret results without implementing their own financial calculation path.
 
-For the authenticated system service, see the
-[Linux deployment guide](docs/VPS_DEPLOYMENT.md) and [upgrade instructions](docs/UPGRADE.md).
-The development commands below serve the same dashboard without the hosted authentication layer.
-Never reverse proxy that development server or point it at a running server's database.
+## Quick start
+
+After cloning your fork, run this from the repository root with
+[uv](https://docs.astral.sh/uv/) on Linux or macOS:
+
+```sh
+uv run --locked quant serve --no-sync
+```
+
+Open <http://127.0.0.1:8001/>. This creates an empty development database.
+No provider keys, administrator privileges or system services are needed.
+In another terminal, from the same checkout:
+
+```sh
+uv run --locked quant status
+uv run --locked quant query capabilities
+```
+
+Expect `Worker: disabled` and no prices. To populate the cache, stop the
+server, supply `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` from an Alpaca
+paper account in your environment, then run `uv run --locked quant serve`.
+The initial download continues in the background. Never publish this
+unauthenticated development listener or share its database with a running service.
+
+For a dedicated **Linux server** with authentication, replace the example
+origin with your private HTTPS address and run `bash deploy/setup.sh https://quant.example.org`.
+See [installation requirements](docs/VPS_DEPLOYMENT.md), [upgrades](docs/UPGRADE.md)
+and [status checks](docs/STATUS.md).
 
 ## Design principles
 
@@ -27,12 +51,7 @@ engine. The CLI, browser and future agent adapters share the same services.
 - Narrow deployment permissions independently of the tool catalog. A new
   command does not automatically become a network endpoint.
 
-## Run
-
-```sh
-uv sync
-uv run quant serve
-```
+## Development options
 
 Python 3.14 is pinned in `.python-version`. The server listens at
 http://127.0.0.1:8001. It serves stored data while a single background worker
