@@ -39,6 +39,8 @@ uv run --locked quant deploy
 The same command installs or upgrades Quant. It reuses stored keys, prompts
 privately for missing Alpaca paper credentials, and offers Tailscale Serve
 when available. Use `quant deploy --check` to validate a build without sudo.
+For subsequent updates, run `quant update --check` and `quant update` from
+your clean checkout. Updates follow your fork's default branch on `origin`.
 See [installation requirements](docs/VPS_DEPLOYMENT.md), [upgrades](docs/UPGRADE.md)
 and [status checks](docs/STATUS.md).
 

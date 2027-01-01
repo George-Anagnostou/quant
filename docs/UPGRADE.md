@@ -1,6 +1,45 @@
 # Upgrading Quant on Linux
 
-Upgrade the existing system service from a clean checkout:
+## Routine updates
+
+From the root of the trusted checkout on the server, as the installing user:
+
+```sh
+quant update --check
+quant update
+```
+
+`quant update` compares the installed release and local Git HEAD with the
+default branch advertised by `origin`. Forks follow their own remote. Review
+the remote before approving: its code will run locally and the deployment
+helper will run with sudo. The standalone remote query client cannot upgrade a host.
+
+- `--check` fetches Git objects for ancestry checks without moving refs,
+  changing files, building, calling providers or requesting sudo. Add `--json`
+  for `installed`, `checkout`, `branch`, `target`, `checkoutBehind` and
+  `updateAvailable`. A successful check exits 0 in either state.
+- Applying an update refreshes the tracking ref, asks for confirmation,
+  fast-forwards the checkout and launches the selected commit's deployment
+  wizard with its locked dependencies. Use `--yes` only with noninteractive
+  Git access, sudo and provider credentials. No scheduled updater is installed.
+- A current installation repeats verification without reinstalling. A checkout
+  ahead of the installation still deploys, so a failed build or provider probe
+  can be retried with `quant update`. A failed activation requires inspection
+  of the systemd units before retrying. Git changes are never reset automatically.
+- Use a full clone on the remote default branch. Dirty, detached, divergent or
+  missing history blocks updates. The target must descend from both the local
+  HEAD and installed release. No automatic downgrade or remote switching.
+
+If your installed CLI predates `update`, bootstrap once from the default branch:
+
+```sh
+git pull --ff-only
+uv run --locked quant update
+```
+
+## Deploy a selected checkout
+
+Use the wizard directly to deploy a reviewed local commit or test a build:
 
 ```sh
 cd /path/to/quant
